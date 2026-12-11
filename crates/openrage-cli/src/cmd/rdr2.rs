@@ -551,6 +551,8 @@ pub(crate) fn cmd_rdr2_names(game: &Path, import: Option<&Path>) -> Result<()> {
             let text = std::fs::read_to_string(list).with_context(|| format!("cannot read {}", list.display()))?;
             let added = index.add_list(&text, &wanted);
             outln!("{}: {added} new names", list.display());
+            let words = openrage_app::rdr2::save_words(game, &text)?;
+            outln!("{words} words kept to name fields and assets in .ymap, .ytyp and other metadata");
             index.save(&caches.names)?;
             (index.trusted_count(), wanted.len())
         }

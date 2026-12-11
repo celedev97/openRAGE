@@ -54,13 +54,46 @@ where
     }
 }
 
+fn exact() -> &'static RwLock<HashMap<u32, String>> {
+    static EXACT: OnceLock<RwLock<HashMap<u32, String>>> = OnceLock::new();
+    EXACT.get_or_init(Default::default)
+}
+
+/// Makes a list of words known that may be either kind of name: asset names
+/// (hashed in lowercase, like [`register`]) or structure and field names (hashed
+/// as written, like the built-in list). RDR2 metadata names its fields with
+/// hashes of names that CodeWalker's list, made for GTA V, does not have.
+///
+/// Like [`register`], the registry is process-wide and only grows.
+pub fn register_words<I, S>(words: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut map = exact().write().unwrap_or_else(|e| e.into_inner());
+    let mut lower = extra().write().unwrap_or_else(|e| e.into_inner());
+    for word in words {
+        let word = word.as_ref();
+        lower.entry(joaat(word)).or_insert_with(|| word.to_owned());
+        // A name without capitals hashes the same either way.
+        if word.bytes().any(|b| b.is_ascii_uppercase()) {
+            map.entry(jenkins_bytes(word.as_bytes())).or_insert_with(|| word.to_owned());
+        }
+    }
+}
+
 /// How many names were registered with [`register`].
 pub fn registered() -> usize {
     extra().read().map(|m| m.len()).unwrap_or(0)
 }
 
 fn lookup(hash: u32, builtin_first: bool) -> Option<String> {
-    let from_builtin = || builtin().get(&hash).map(|s| (*s).to_owned());
+    let from_builtin = || {
+        builtin()
+            .get(&hash)
+            .map(|s| (*s).to_owned())
+            .or_else(|| exact().read().ok().and_then(|m| m.get(&hash).cloned()))
+    };
     let from_extra = || extra().read().ok().and_then(|m| m.get(&hash).cloned());
     if builtin_first { from_builtin().or_else(from_extra) } else { from_extra().or_else(from_builtin) }
 }
@@ -110,7 +143,14 @@ pub fn parse_value(text: &str) -> u32 {
     if extra().read().ok().is_some_and(|m| m.get(&lower).is_some_and(|n| n == text)) {
         return lower;
     }
-    builtin_reverse().get(text).copied().unwrap_or(lower)
+    if let Some(h) = builtin_reverse().get(text) {
+        return *h;
+    }
+    let exact_hash = jenkins_bytes(text.as_bytes());
+    if exact().read().ok().is_some_and(|m| m.get(&exact_hash).is_some_and(|n| n == text)) {
+        return exact_hash;
+    }
+    lower
 }
 
 /// The hash a name in the XML stands for (`hash_XXXXXXXX` or a name).
@@ -120,7 +160,9 @@ pub fn parse(text: &str) -> u32 {
         None if text.is_empty() => 0,
         None => {
             let exact = jenkins_bytes(text.as_bytes());
-            if builtin().get(&exact).is_some_and(|n| *n == text) { exact } else { joaat(text) }
+            let known = builtin().get(&exact).is_some_and(|n| *n == text)
+                || self::exact().read().ok().is_some_and(|m| m.get(&exact).is_some_and(|n| n == text));
+            if known { exact } else { joaat(text) }
         }
     }
 }
@@ -143,6 +185,18 @@ mod tests {
             assert_eq!(parse_value(&value(h)), h);
         }
         assert_eq!(parse_value("adder"), 0xB779_A091);
+    }
+
+    #[test]
+    fn registered_words_name_fields_as_written_and_values_in_lowercase() {
+        register_words(["openrageFieldWord", "openrage_lower_word"]);
+        let field_hash = jenkins_bytes(b"openrageFieldWord");
+        assert_eq!(field(field_hash), "openrageFieldWord");
+        assert_eq!(parse("openrageFieldWord"), field_hash);
+        assert_eq!(parse_value("openrageFieldWord"), joaat("openrageFieldWord"), "a value is an asset name");
+        assert_eq!(value(joaat("openrageFieldWord")), "openrageFieldWord");
+        assert_eq!(field(joaat("openrage_lower_word")), "openrage_lower_word");
+        assert_eq!(parse("openrage_lower_word"), joaat("openrage_lower_word"));
     }
 
     #[test]

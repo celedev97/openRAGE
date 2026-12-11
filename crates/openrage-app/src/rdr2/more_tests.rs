@@ -54,3 +54,19 @@ fn textures_are_found_by_the_hash_of_their_lower_case_name() {
     index.textures.insert("hair_gen_999".into(), 0);
     assert_eq!(index.find_hash(rage_core::hash::joaat("HAIR_GEN_999")), Some(&index.dictionaries[0]));
 }
+
+#[test]
+fn a_name_list_gives_words_for_metadata() {
+    let words = words_in(
+        "// shader names\npowerGridId\nblendAgeLayer=3\n  \nab\nbad word\nprops/p_chair01x.ydr\npowerGridId\n",
+    );
+    assert_eq!(words, ["powerGridId", "blendAgeLayer", "props/p_chair01x.ydr", "p_chair01x.ydr", "p_chair01x"]);
+}
+
+#[test]
+fn listed_words_name_hashes_in_metadata() {
+    rage_formats::names::register_words(words_in("openrageEntityFlag2\nprops/openrage_prop_rock.ydr\n"));
+    let field = rage_core::hash::jenkins_bytes(b"openrageEntityFlag2");
+    assert_eq!(rage_formats::names::field(field), "openrageEntityFlag2");
+    assert_eq!(rage_formats::names::value(rage_core::hash::joaat("openrage_prop_rock")), "openrage_prop_rock");
+}

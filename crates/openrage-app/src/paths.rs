@@ -66,3 +66,9 @@ pub fn game_cache(game: &Path, prefix: &str, ext: &str) -> Option<PathBuf> {
 pub fn rdr2_names(game: &Path) -> Option<PathBuf> {
     game_cache(game, "rdr2-names", "tsv")
 }
+
+/// The cached words of RDR2 name lists that are not archive entries: field,
+/// asset and other names metadata is written with.
+pub fn rdr2_words(game: &Path) -> Option<PathBuf> {
+    game_cache(game, "rdr2-words", "txt")
+}
