@@ -677,19 +677,24 @@ impl Rpf8 {
             return Err(self.inflate_error(name, source));
         }
         let expected = expected as usize;
-        let mut out = vec![0u8; expected];
-        // oozextract panics on some damaged input instead of failing.
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            oozextract::Extractor::new().read_from_slice(data, &mut out).map_err(|e| e.to_string())
-        }))
-        .unwrap_or_else(|_| Err("damaged Oodle data".to_owned()));
-        let n = result.map_err(|e| self.inflate_error(name.clone(), std::io::Error::other(e)))?;
-        if n != expected {
-            let source = std::io::Error::other(format!("Oodle gave {n} bytes, expected {expected}"));
-            return Err(self.inflate_error(name, source));
-        }
+        let out = oodle_decode(data, expected).map_err(|e| self.inflate_error(name, std::io::Error::other(e)))?;
         Ok(out)
     }
+}
+
+/// Decodes `data` (Oodle blocks) into exactly `expected` bytes.
+fn oodle_decode(data: &[u8], expected: usize) -> Result<Vec<u8>, String> {
+    let mut out = vec![0u8; expected];
+    // oozextract panics on some damaged input instead of failing.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        oozextract::Extractor::new().read_from_slice(data, &mut out).map_err(|e| e.to_string())
+    }))
+    .unwrap_or_else(|_| Err("damaged Oodle data".to_owned()));
+    let n = result?;
+    if n != expected {
+        return Err(format!("Oodle gave {n} bytes, expected {expected}"));
+    }
+    Ok(out)
 }
 
 /// Reads the header at `base`; `name` is only for the error.
@@ -777,15 +782,55 @@ pub fn resource_file_flags(file: &[u8]) -> Option<u64> {
     (file.len() as u64 - 16 >= size).then_some(flags)
 }
 
+/// An `RSC8` resource file (as [`Rpf8::resource_file`] writes it) with its
+/// pages stored in Oodle blocks (compression id 2, as the game's own files).
+/// The blocks are Oodle's "uncompressed" kind (header `CC 06`, 256 KiB each),
+/// so the file is as big as the pages: no Oodle encoder is needed. `None` if
+/// `file` is not an `RSC8` file.
+pub fn oodle_stored_resource_file(file: &[u8]) -> Option<Vec<u8>> {
+    const BLOCK: usize = 0x40000;
+    if file.len() < 16 || u32::from_le_bytes(file[0..4].try_into().ok()?) != RSC8_MAGIC {
+        return None;
+    }
+    let info = u32::from_le_bytes(file[4..8].try_into().ok()?);
+    let info = (info & !(0x1F << 8)) | 1 << 8;
+    let mut out = Vec::with_capacity(file.len() + file.len() / BLOCK * 2 + 16);
+    out.extend(RSC8_MAGIC.to_le_bytes());
+    out.extend(info.to_le_bytes());
+    out.extend_from_slice(&file[8..16]);
+    for block in file[16..].chunks(BLOCK) {
+        out.extend([0xCC, 0x06]);
+        out.extend_from_slice(block);
+    }
+    Some(out)
+}
+
 /// Reads a resource saved as a file of its own (`RSC8` header, uncompressed
-/// pages, as [`Rpf8::resource_file`] writes it), e.g. a replacement in LML's
+/// or Oodle pages, as [`Rpf8::resource_file`] writes it), e.g. a replacement in LML's
 /// replace folder.
 pub fn parse_resource_file(file: &[u8]) -> Option<rage_resource::Resource> {
-    let flags = resource_file_flags(file)?;
+    if file.len() < 16 || u32::from_le_bytes(file[0..4].try_into().ok()?) != RSC8_MAGIC {
+        return None;
+    }
+    let flags = u64::from_le_bytes(file[8..16].try_into().ok()?);
     let virtual_len = (flags & 0xFFFF_FFF0) as usize;
     let physical_len = (flags >> 32 & 0xFFFF_FFF0) as usize;
     let version = ((flags as u32 & 0xF) << 4) | ((flags >> 32) as u32 & 0xF);
-    let pages = &file[16..];
+    // Bits 8-12 of the info word: the compression id minus one (0x1F: none).
+    let compressor = (u32::from_le_bytes(file[4..8].try_into().ok()?) >> 8) & 0x1F;
+    let unpacked;
+    let pages: &[u8] = match compressor {
+        0x1F => &file[16..],
+        // Oodle, as the game's own files and CodeX write them.
+        1 if virtual_len.checked_add(physical_len)? <= crate::MAX_UNPACKED as usize => {
+            unpacked = oodle_decode(&file[16..], virtual_len + physical_len).ok()?;
+            &unpacked
+        }
+        _ => return None,
+    };
+    if pages.len() < virtual_len + physical_len {
+        return None;
+    }
     Some(rage_resource::Resource {
         version,
         system: pages[..virtual_len].to_vec(),
@@ -807,6 +852,38 @@ fn apply_names(entries: &mut [Entry], names: &[u8], platform: char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An uncompressed `RSC8` file of `len` pages bytes (all virtual).
+    fn loose_file(len: usize) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.extend(RSC8_MAGIC.to_le_bytes());
+        f.extend(uncompressed_info(0x51).to_le_bytes());
+        f.extend((len as u64).to_le_bytes());
+        f.extend((0..len).map(|i| (i * 7 % 251) as u8));
+        f
+    }
+
+    #[test]
+    fn a_resource_file_in_oodle_blocks_reads_like_the_uncompressed_one() {
+        // Three blocks, the last one short.
+        let plain = loose_file(0x40000 * 2 + 0x1230);
+        let stored = oodle_stored_resource_file(&plain).unwrap();
+        assert_eq!(stored.len(), plain.len() + 3 * 2);
+        assert_eq!(stored[5], 1, "compression id 2 is stored as 1");
+        let (a, b) = (parse_resource_file(&plain).unwrap(), parse_resource_file(&stored).unwrap());
+        assert_eq!((a.version, &a.system, &a.graphics), (b.version, &b.system, &b.graphics));
+        assert_eq!(b.system.len(), 0x40000 * 2 + 0x1230);
+    }
+
+    #[test]
+    fn damaged_oodle_pages_or_other_compressors_are_not_read() {
+        let stored = oodle_stored_resource_file(&loose_file(0x100)).unwrap();
+        assert!(parse_resource_file(&stored[..stored.len() - 1]).is_none());
+        let mut deflate = stored.clone();
+        deflate[5] = 0;
+        assert!(parse_resource_file(&deflate).is_none());
+        assert!(oodle_stored_resource_file(&stored[..8]).is_none());
+    }
 
     fn entry_bytes(hash: u32, ext: u8, key: u8, offset: u64, disk: u64, comp: u64, size: u64) -> Vec<u8> {
         let q0 = u64::from(hash) | u64::from(key) << 40 | u64::from(ext) << 48;
