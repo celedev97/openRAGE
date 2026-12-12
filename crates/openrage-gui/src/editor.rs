@@ -45,9 +45,6 @@ pub struct Document {
     /// A GTA IV placement file (`.wpl`) shown as text: its original bytes.
     /// Saving converts the text back; unchanged lines keep their bytes.
     pub placement: Option<Vec<u8>>,
-    /// A Red Dead Redemption 2 particle file (`.ypt`) shown as text: its original file. Saving applies the
-    /// changed lines to it (see [`rage_formats::ypt_script`]).
-    pub ypt: Option<Vec<u8>>,
     /// Other ways to show the same file, (label, text), the first shown first;
     /// empty for one way only. The window offers a choice between them.
     pub views: Vec<(String, String)>,
@@ -81,7 +78,6 @@ impl Document {
                     converted: None,
                     table: None,
                     placement: None,
-                    ypt: None,
                     views: Vec::new(),
                 })
             }
@@ -100,7 +96,6 @@ impl Document {
                     converted: None,
                     table: None,
                     placement: None,
-                    ypt: None,
                     views: Vec::new(),
                 })
             }
@@ -124,7 +119,6 @@ impl Document {
             converted: Some(format.to_owned()),
             table: None,
             placement: None,
-            ypt: None,
             views: Vec::new(),
         }
     }
@@ -143,7 +137,6 @@ impl Document {
             converted: Some(SCRIPT.into()),
             table: None,
             placement: None,
-            ypt: None,
             views: Vec::new(),
         }
     }
@@ -162,7 +155,6 @@ impl Document {
             converted: Some(LISTING.into()),
             table: None,
             placement: None,
-            ypt: None,
             views: Vec::new(),
         }
     }
@@ -199,7 +191,6 @@ impl Document {
             converted: Some(RDR2_TEXT.into()),
             table: None,
             placement: None,
-            ypt: None,
             views: Vec::new(),
         }
     }
@@ -207,9 +198,6 @@ impl Document {
     /// Opens a file: text tables (`.gxt2`, `.nametable`) as editable text that
     /// is converted back on saving, other files via [`from_bytes`](Self::from_bytes).
     pub fn from_file(vpath: String, data: &[u8]) -> Result<Self, String> {
-        if vpath.to_ascii_lowercase().ends_with(".ypt") {
-            return Self::particles(vpath, data);
-        }
         let Some(kind) = Kind::of(&vpath) else {
             return Self::from_bytes(vpath, data).ok_or_else(|| "not a text file".to_owned());
         };
@@ -230,34 +218,6 @@ impl Document {
             converted: None,
             table: Some(kind),
             placement: None,
-            ypt: None,
-            views: Vec::new(),
-        })
-    }
-
-    /// A Red Dead Redemption 2 particle file (`.ypt`) as editable text: one `set` line per keyframe list, and
-    /// script lines (`rename`, `clone`...) can be added; saving writes the file again.
-    fn particles(vpath: String, data: &[u8]) -> Result<Self, String> {
-        let res = rage_rpf::rpf8::parse_resource_file(data).ok_or("not a Red Dead Redemption 2 particle file")?;
-        let model = rage_formats::ypt_model::parse(&res).map_err(|e| e.to_string())?;
-        let name = vpath.rsplit('/').next().unwrap_or(&vpath).to_owned();
-        let text = rage_formats::ypt_script::export(&model).replacen(
-            "then `openrage ypt apply`",
-            "then save (more lines: rename OLD NEW, clone emitter|particle SRC NEW, ...)",
-            1,
-        );
-        Ok(Self {
-            vpath,
-            name,
-            text,
-            crlf: false,
-            bom: false,
-            tab_mark: false,
-            locked_reason: String::new(),
-            converted: None,
-            table: None,
-            placement: None,
-            ypt: Some(data.to_vec()),
             views: Vec::new(),
         })
     }
@@ -277,7 +237,6 @@ impl Document {
             converted: None,
             table: None,
             placement: Some(original),
-            ypt: None,
             views: Vec::new(),
         }
     }
@@ -285,13 +244,6 @@ impl Document {
     /// What saving writes: the text, or for text tables and placement files the converted file.
     pub fn save_bytes(&self, text: &str) -> Result<Vec<u8>, String> {
         let bytes = self.encode(text);
-        if let Some(original) = &self.ypt {
-            let res = rage_rpf::rpf8::parse_resource_file(original).ok_or("the original file cannot be read")?;
-            let new = rage_formats::ypt_script::apply_text(&res, &String::from_utf8_lossy(&bytes))
-                .map_err(|e| e.to_string())?;
-            let raw = rage_rpf::rpf8::resource_file_from(original, &new).ok_or("cannot write the file")?;
-            return rage_rpf::rpf8::oodle_stored_resource_file(&raw).ok_or_else(|| "cannot pack the file".to_owned());
-        }
         if let Some(original) = &self.placement {
             return openrage_app::gta4::wpl_from_text(&String::from_utf8_lossy(&bytes), Some(original))
                 .map_err(|e| format!("{e:#}"));
