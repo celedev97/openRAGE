@@ -31,7 +31,7 @@ pub use script::{sco, script6, ysc};
 pub use text::{gxt, gxt2, ldb, ldb_write};
 pub use texture::{alias, bc7, bcpack, dds, encode, td6, ttpf, wtd_write, ytd, ytd_rdr2, ytd_write};
 pub use video::{bink, media};
-pub use world::{hmap, msk, nod, paths, pt6, wnv, wpfl, wpl, ypt, ypt_model};
+pub use world::{hmap, msk, nod, paths, pt6, wnv, wpfl, wpl, ypt, ypt_edit, ypt_model};
 
 /// Encodes RGBA8 pixels as a PNG file.
 pub fn png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, ::png::EncodingError> {

@@ -10,4 +10,5 @@ pub mod wnv;
 pub mod wpfl;
 pub mod wpl;
 pub mod ypt;
+pub mod ypt_edit;
 pub mod ypt_model;
