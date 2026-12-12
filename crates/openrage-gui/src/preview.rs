@@ -943,6 +943,33 @@ pub(crate) fn metadata_lines(xml: openrage_app::metadata::Xml) -> (Meta, String)
     (meta, text)
 }
 
+/// What a Red Dead Redemption 2 particle file holds: counts, and each effect with its parts.
+fn particle_preview(mut meta: Meta, res: Result<rage_resource::Resource, String>) -> (Meta, String) {
+    let model = res.and_then(|r| rage_formats::ypt_model::parse(&r).map_err(|e| e.to_string()));
+    match model {
+        Ok(m) => {
+            meta.push(kv("Effects", m.effects.len()));
+            meta.push(kv("Emitter rules", m.emitters.len()));
+            meta.push(kv("Particle rules", m.particles.len()));
+            meta.push(note("Double-click to edit its effects, parts and values."));
+            let text = m
+                .effects
+                .iter()
+                .map(|e| {
+                    let parts: Vec<&str> =
+                        e.events.iter().filter_map(|ev| ev.particle.map(|i| m.particles[i].name.as_str())).collect();
+                    format!("{}\n    {}\n", e.name, parts.join(", "))
+                })
+                .collect();
+            (meta, text)
+        }
+        Err(e) => {
+            meta.push(kv("Error", e));
+            (meta, String::new())
+        }
+    }
+}
+
 /// Facts about a file in an RDR2 archive, and its text when it is text.
 pub(crate) fn rpf8_preview(rpf: &rage_rpf::Rpf8, i: usize) -> (Meta, String) {
     let Some(e) = rpf.entries().and_then(|es| es.get(i)) else { return (Meta::new(), String::new()) };
@@ -955,6 +982,9 @@ pub(crate) fn rpf8_preview(rpf: &rage_rpf::Rpf8, i: usize) -> (Meta, String) {
     }
     if entry::rpf8_is_metadata(rpf, i, e) {
         return entry::rpf8_metadata(rpf, i, meta);
+    }
+    if rpf.entry_name(i).to_ascii_lowercase().ends_with(".ypt") && e.resource_version().is_some() {
+        return particle_preview(meta, rpf.read_resource(e).map_err(|e| e.to_string()));
     }
     if entry::rpf8_never_text(e) {
         return (meta, String::new());
