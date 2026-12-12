@@ -11,3 +11,4 @@ pub mod ypt;
 pub mod ypt_edit;
 pub mod ypt_model;
 pub mod ypt_script;
+pub mod ypt_sim;
