@@ -194,3 +194,9 @@ fn a_placement_text_that_cannot_be_read_is_refused_when_saving() {
     let error = doc.save_bytes("inst\nnot a record\nend\n").unwrap_err();
     assert!(!error.is_empty());
 }
+
+#[test]
+fn a_particle_file_that_is_not_one_is_refused_with_a_reason() {
+    let err = Document::from_file("x/scr_test.ypt".into(), b"not a resource").err().expect("an error");
+    assert!(err.contains("particle"), "{err}");
+}
