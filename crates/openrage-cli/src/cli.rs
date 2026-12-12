@@ -849,7 +849,9 @@ pub(crate) enum YptCommand {
     Export { file: PathBuf },
     /// Apply edits and write a new file next to the original (the original is never touched). Lines are:
     /// `set emitter|particle RULE class:m_propKFP[#N]=VALUES` (`1,0,0,1`, a curve `0:..;1:..`, or `*=` to multiply),
-    /// `rename OLD NEW` (no longer than OLD; dictionaries stay sorted) and `asset NEW`.
+    /// `rename OLD NEW` (no longer than OLD), `asset NEW`, `clone emitter|particle SRC NEW`,
+    /// `clone effect SRC NEW [EVENT:EMITTER:PARTICLE ...]`, `remove RULE ptxu_Class`, `shader RULE NAME v,v,v,v`,
+    /// `technique RULE NAME`, `texture NAME`.
     Apply {
         file: PathBuf,
         /// The file to write.

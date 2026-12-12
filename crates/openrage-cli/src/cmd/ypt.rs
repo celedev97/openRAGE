@@ -73,6 +73,47 @@ fn run_line(y: &mut Ypt, line: &str) -> std::result::Result<String, EditError> {
             Ok(format!("{s} strings, {h} hashes"))
         }
         ["asset", new] => y.rename_asset(new).map(|_| "asset renamed".into()),
+        ["clone", k @ ("emitter" | "particle"), src, new] => {
+            let kind = kind(k)?;
+            y.clone_rule(kind, src, new)?;
+            Ok("cloned".into())
+        }
+        // clone effect SRC NEW [EVENT:EMITTER:PARTICLE ...]  (EMITTER or PARTICLE may be `-` to keep it)
+        ["clone", "effect", src, new, repoint @ ..] => {
+            let mut r = Vec::new();
+            for item in repoint {
+                let p: Vec<&str> = item.split(':').collect();
+                let [i, em, pa] = p.as_slice() else {
+                    return Err(EditError(format!("'{item}': expected EVENT:EMITTER:PARTICLE")));
+                };
+                let name = |s: &str| (s != "-").then(|| s.to_owned());
+                r.push((
+                    i.parse::<usize>().map_err(|_| EditError(format!("bad event index in '{item}'")))?,
+                    name(em),
+                    name(pa),
+                ));
+            }
+            y.clone_effect(src, new, &r)?;
+            Ok("effect cloned".into())
+        }
+        ["remove", rule, class] => {
+            let off = y.find(Kind::Particles, rule)?;
+            y.remove_behaviour(off, class).map(|n| format!("{n} behaviours removed"))
+        }
+        ["shader", rule, name, values] => {
+            let off = y.find(Kind::Particles, rule)?;
+            let v: std::result::Result<Vec<f32>, _> = values.split(',').map(str::parse::<f32>).collect();
+            y.set_shader_var(off, name, &v.map_err(|_| EditError(format!("bad values '{values}'")))?)
+                .map(|_| "set".into())
+        }
+        ["technique", rule, name] => {
+            let off = y.find(Kind::Particles, rule)?;
+            y.set_technique(off, name);
+            Ok("set".into())
+        }
+        ["texture", name] => {
+            y.register_texture(name).map(|new| if new { "registered" } else { "already known" }.into())
+        }
         _ => Err(EditError(format!("cannot understand '{line}'"))),
     }
 }

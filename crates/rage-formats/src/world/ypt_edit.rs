@@ -10,7 +10,7 @@
 //! (one owner per object, adjacent blocks stay adjacent, same alignment modulo 16): the game relocates every owned
 //! object once, so anything else crashes it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rage_core::hash::joaat;
 use rage_resource::{Resource, ResourceError};
@@ -79,7 +79,16 @@ impl Kind {
 pub struct Ypt {
     pub v: Vec<u8>,
     pub p: Vec<u8>,
+    /// Length of the physical segment when the file was read: the last original block ends there.
+    p0: usize,
     ptrs: BTreeMap<usize, usize>,
+    inc: HashMap<usize, Vec<usize>>,
+    vt: Vec<usize>,
+    pt: Vec<usize>,
+    out: HashMap<usize, Vec<(usize, usize)>>,
+    blocks: Option<(Vec<usize>, Vec<usize>)>,
+    /// `(start, end)` of the blocks copied by the last [`Ypt::clone_blocks`], in the new addresses.
+    pub last_spans: Vec<(usize, usize)>,
 }
 
 fn align(n: usize, to: usize) -> usize {
@@ -91,7 +100,18 @@ impl Ypt {
         if res.version != 81 {
             return err("not a Red Dead Redemption 2 resource (version 81)");
         }
-        let mut y = Ypt { v: res.system.clone(), p: res.graphics.clone(), ptrs: BTreeMap::new() };
+        let mut y = Ypt {
+            v: res.system.clone(),
+            p: res.graphics.clone(),
+            p0: res.graphics.len(),
+            ptrs: BTreeMap::new(),
+            inc: HashMap::new(),
+            vt: Vec::new(),
+            pt: Vec::new(),
+            out: HashMap::new(),
+            blocks: None,
+            last_spans: Vec::new(),
+        };
         y.refresh();
         Ok(y)
     }
@@ -159,10 +179,132 @@ impl Ypt {
                 self.ptrs.insert(i, t);
             }
         }
+        self.inc.clear();
+        for (&s, &t) in &self.ptrs {
+            self.inc.entry(t).or_default().push(s);
+        }
+        let mut targets: Vec<usize> = self.inc.keys().copied().collect();
+        targets.sort_unstable();
+        self.vt = targets.iter().copied().filter(|&t| t < PH).collect();
+        self.pt = targets.iter().copied().filter(|&t| t >= PH).collect();
+        self.out.clear();
+        let pairs: Vec<(usize, usize)> = self.ptrs.iter().map(|(&s, &t)| (s, t)).collect();
+        for (s, t) in pairs {
+            let r = self.region_start(s);
+            self.out.entry(r).or_default().push((s, t));
+        }
+        self.blocks = None;
+    }
+
+    fn region_start(&self, off: usize) -> usize {
+        let i = self.vt.partition_point(|&x| x <= off);
+        if i == 0 { 0 } else { self.vt[i - 1] }
+    }
+
+    fn region(&self, t: usize) -> (usize, usize) {
+        if t >= PH {
+            let i = self.pt.partition_point(|&x| x < t);
+            let end = if t - PH >= self.p0 { self.p.len() } else { self.p0 };
+            return (t, self.pt.get(i + 1).copied().unwrap_or(PH + end));
+        }
+        let i = self.vt.partition_point(|&x| x < t);
+        (t, self.vt.get(i + 1).copied().unwrap_or(self.v.len()))
+    }
+
+    fn reachable(&self) -> Vec<usize> {
+        let mut seen: BTreeSet<usize> = BTreeSet::from([0]);
+        let mut st = vec![0usize];
+        while let Some(t) = st.pop() {
+            for &(_, x) in self.out.get(&t).map(Vec::as_slice).unwrap_or(&[]) {
+                if x < PH && seen.insert(x) {
+                    st.push(x);
+                }
+            }
+        }
+        seen.into_iter().collect()
+    }
+
+    fn kids(&self, lo: usize, hi: usize) -> HashSet<usize> {
+        let i = self.vt.partition_point(|&x| x < lo);
+        let j = self.vt.partition_point(|&x| x < hi);
+        let mut out = HashSet::new();
+        for r in &self.vt[i..j] {
+            for &(_, x) in self.out.get(r).map(Vec::as_slice).unwrap_or(&[]) {
+                if x < PH {
+                    out.insert(self.region_start(x));
+                }
+            }
+        }
+        out
+    }
+
+    fn build_blocks(&self) -> (Vec<usize>, Vec<usize>) {
+        let rs = self.reachable();
+        let (mut starts, mut ends, mut covered) = (Vec::new(), Vec::new(), 0usize);
+        for (k, &a) in rs.iter().enumerate() {
+            if a < covered {
+                continue;
+            }
+            let mut e = rs.get(k + 1).copied().unwrap_or(self.v.len());
+            let mut own = self.kids(a, e);
+            while e < self.v.len() {
+                let foreign = self
+                    .inc
+                    .get(&e)
+                    .map(|slots| slots.iter().any(|&s| !((a..e).contains(&s) || own.contains(&self.region_start(s)))))
+                    .unwrap_or(false);
+                if foreign {
+                    break;
+                }
+                let j = self.vt.partition_point(|&x| x <= e);
+                let e2 = self.vt.get(j).copied().unwrap_or(self.v.len());
+                own.extend(self.kids(e, e2));
+                e = e2;
+            }
+            starts.push(a);
+            ends.push(e);
+            covered = e;
+        }
+        (starts, ends)
+    }
+
+    /// `(start, end)` of the block holding `t`.
+    pub fn block(&mut self, t: usize) -> (usize, usize) {
+        if t >= PH {
+            return self.region(t);
+        }
+        if self.blocks.is_none() {
+            self.blocks = Some(self.build_blocks());
+        }
+        let (starts, ends) = self.blocks.as_ref().unwrap();
+        let i = starts.partition_point(|&x| x <= t);
+        if i == 0 { (0, ends.first().copied().unwrap_or(self.v.len())) } else { (starts[i - 1], ends[i - 1]) }
     }
 
     fn slots_in(&self, a: usize, b: usize) -> Vec<(usize, usize)> {
         self.ptrs.range(a..b).map(|(&s, &t)| (s, t)).collect()
+    }
+
+    /// Block starts reachable from `roots` without going through `stop`.
+    pub fn closure(&mut self, roots: &[usize], stop: &HashSet<usize>) -> Vec<usize> {
+        let mut st: Vec<usize> = roots.iter().map(|&r| self.block(r).0).collect();
+        let stop: HashSet<usize> = stop.iter().map(|&x| self.block(x).0).collect();
+        let (mut seen, mut done) = (Vec::new(), HashSet::new());
+        while let Some(t) = st.pop() {
+            if done.contains(&t) || stop.contains(&t) {
+                continue;
+            }
+            done.insert(t);
+            seen.push(t);
+            if t >= PH {
+                continue;
+            }
+            let (a, b) = self.block(t);
+            for (_, x) in self.slots_in(a, b) {
+                st.push(self.block(x).0);
+            }
+        }
+        seen
     }
 
     // ---- dictionaries -----------------------------------------------------------------------------------
@@ -207,6 +349,18 @@ impl Ypt {
             .ok_or_else(|| EditError(format!("{kind:?}: '{name}' not found")))
     }
 
+    /// The addresses of the root, the dictionaries and the rules they hold: objects a copy shares.
+    fn shared(&self) -> HashSet<usize> {
+        let mut s = HashSet::from([0usize]);
+        for kind in [Kind::Effects, Kind::Emitters, Kind::Particles] {
+            if let Ok(d) = self.root_dict(kind) {
+                s.insert(d);
+                s.extend(self.dict_at(d).1);
+            }
+        }
+        s
+    }
+
     fn write_dict(&mut self, d: usize, pairs: &[(u32, usize)], in_place: bool) -> Result<()> {
         let (_, _, (hp, vp, hn, hc, vn, vc)) = self.dict_at(d);
         let n = pairs.len();
@@ -244,6 +398,24 @@ impl Ypt {
         self.put_u16s(d + 0x38, n as u16, vcap as u16);
         self.refresh();
         Ok(())
+    }
+
+    /// Registers `name -> off` in a dictionary: same hash replaces, free capacity appends in place, otherwise the
+    /// arrays are reallocated at the end (n+1). Hashes stay sorted.
+    pub fn register(&mut self, kind: Kind, name: &str, off: usize) -> Result<()> {
+        let d = self.root_dict(kind)?;
+        let h = joaat(name);
+        let (hs, vs, (_, _, hn, hc, vn, vc)) = self.dict_at(d);
+        let mut pairs: Vec<(u32, usize)> = hs.iter().copied().zip(vs.iter().copied()).collect();
+        let in_place = if let Some(p) = pairs.iter_mut().find(|(x, _)| *x == h) {
+            p.1 = off;
+            true
+        } else {
+            pairs.push((h, off));
+            hn < hc && vn < vc
+        };
+        pairs.sort_unstable();
+        self.write_dict(d, &pairs, in_place)
     }
 
     /// Sorts the three root dictionaries by hash (after a rename changed hashes).
@@ -393,6 +565,294 @@ impl Ypt {
         self.resort_dicts()?;
         Ok((offs.len(), n))
     }
+
+    // ---- cloning ----------------------------------------------------------------------------------------
+
+    /// Copies the blocks reachable from `roots` (without `stop`, default the root, dictionaries and rules) to the end
+    /// of both segments, repointing every pointer into the copies. Returns `{old block start -> new start}`.
+    pub fn clone_blocks(&mut self, roots: &[usize], stop: Option<HashSet<usize>>) -> HashMap<usize, usize> {
+        let roots: Vec<usize> = roots.iter().map(|&r| self.block(r).0).collect();
+        let stop: HashSet<usize> = stop.unwrap_or_else(|| self.shared());
+        let stop: HashSet<usize> = stop.iter().map(|&x| self.block(x).0).filter(|x| !roots.contains(x)).collect();
+        let mut objs = self.closure(&roots, &stop);
+        objs.sort_unstable();
+        let (v0, p0) = (self.v.len(), self.p.len());
+        let (mut newv, mut newp): (Vec<u8>, Vec<u8>) = (Vec::new(), Vec::new());
+        let mut mapping: HashMap<usize, usize> = HashMap::new();
+        let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+        let mut prev_end: Option<usize> = None;
+        for t in objs {
+            if t >= PH {
+                let (a, b) = self.region(t);
+                prev_end = None;
+                let pos = align(p0 + newp.len(), 0x200) - p0;
+                newp.resize(pos, 0);
+                mapping.insert(t, PH + p0 + pos);
+                newp.extend_from_slice(&self.p[a - PH..b - PH]);
+            } else {
+                let (a, b) = self.block(t);
+                let contiguous = prev_end == Some(a);
+                prev_end = Some(b);
+                // same remainder modulo 16 as the original (SSE reads), no padding between adjacent blocks
+                let pos = if contiguous { newv.len() } else { fix_mod(newv.len(), a, v0) };
+                newv.resize(pos, 0);
+                mapping.insert(t, v0 + pos);
+                newv.extend_from_slice(&self.v[a..b]);
+                spans.push((a, b, v0 + pos));
+            }
+        }
+        let mut writes: Vec<(usize, u64)> = Vec::new();
+        for &(a, b, na) in &spans {
+            for (sl, t) in self.slots_in(a, b) {
+                let blk = self.block(t).0;
+                if let Some(&m) = mapping.get(&blk) {
+                    let x = m + (t - blk);
+                    let val = if x < PH { BASE + x as u64 } else { PBASE + (x - PH) as u64 };
+                    writes.push((na - v0 + (sl - a), val));
+                }
+            }
+        }
+        for (at, val) in writes {
+            newv[at..at + 8].copy_from_slice(&val.to_le_bytes());
+        }
+        newv.resize(align(newv.len(), 16), 0);
+        newp.resize(align(p0 + newp.len(), 512) - p0, 0);
+        self.v.extend(newv);
+        self.p.extend(newp);
+        self.last_spans = spans.iter().map(|&(a, b, na)| (na, na + (b - a))).collect();
+        self.refresh();
+        mapping.into_iter().filter(|&(k, _)| k < PH).collect()
+    }
+
+    /// In `[a, b)`: pointers to strings `old` get a new string `new` and hashes `joaat(old)` become `joaat(new)`.
+    fn rename_in_span(&mut self, a: usize, b: usize, old: &str, new: &str) {
+        for (s, t) in self.slots_in(a, b) {
+            if self.string_at(t).as_deref() == Some(old) {
+                let pos = self.new_string(new);
+                self.put_ptr(s, pos);
+            }
+        }
+        let (ho, hn) = (joaat(old), joaat(new));
+        for i in (a..b.saturating_sub(3)).step_by(4) {
+            if self.u32(i) == ho {
+                self.put(i, &hn.to_le_bytes());
+            }
+        }
+        self.refresh();
+    }
+
+    /// An independent copy of a rule under a new name, registered in its dictionary. Returns its address.
+    pub fn clone_rule(&mut self, kind: Kind, src: &str, new: &str) -> Result<usize> {
+        let off = self.find(kind, src)?;
+        let start = self.block(off).0;
+        let new_off = *self
+            .clone_blocks(&[off], None)
+            .get(&start)
+            .ok_or_else(|| EditError(format!("cannot copy block {start:#x}")))?;
+        let (a, b) = self.last_spans.iter().copied().find(|s| s.0 == new_off).unwrap_or((new_off, new_off + 0x400));
+        self.rename_in_span(a, b, src, new);
+        self.register(kind, new, new_off)?;
+        Ok(new_off)
+    }
+
+    // ---- events -----------------------------------------------------------------------------------------
+
+    /// The events of an effect (addresses).
+    pub fn events(&self, effect: usize) -> Vec<usize> {
+        let Some(arr) = self.ptr_at(effect + 0x38) else { return vec![] };
+        (0..self.u16(effect + 0x40) as usize).filter_map(|i| self.ptr_at(arr + 8 * i)).collect()
+    }
+
+    /// Points an event at other emitter / particle rules (addresses of rules of the dictionaries).
+    pub fn set_event_rules(&mut self, event: usize, emitter: Option<usize>, particle: Option<usize>) -> Result<()> {
+        let (a, b) = self.block(event);
+        let em: HashSet<usize> = self.dict_at(self.root_dict(Kind::Emitters)?).1.into_iter().collect();
+        let pa: HashSet<usize> = self.dict_at(self.root_dict(Kind::Particles)?).1.into_iter().collect();
+        for (s, t) in self.slots_in(a, b) {
+            for (want, group) in [(emitter, &em), (particle, &pa)] {
+                if let Some(w) = want
+                    && group.contains(&t)
+                {
+                    self.put_ptr(s, w);
+                }
+            }
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    /// In the copied blocks `spans` of an effect, moves the references that enter the rule the event pointed to
+    /// onto the new rule (same relative position).
+    fn remap_interior(
+        &mut self,
+        spans: &[(usize, usize)],
+        event: usize,
+        emitter: Option<usize>,
+        particle: Option<usize>,
+    ) -> Result<()> {
+        let (a, b) = self.block(event);
+        let mut olds: HashMap<Kind, usize> = HashMap::new();
+        for kind in [Kind::Emitters, Kind::Particles] {
+            let set: HashSet<usize> = self.dict_at(self.root_dict(kind)?).1.into_iter().collect();
+            for (s, t) in self.slots_in(a, b) {
+                if set.contains(&t) {
+                    olds.insert(kind, t);
+                    let _ = s;
+                }
+            }
+        }
+        for (kind, new) in [(Kind::Emitters, emitter), (Kind::Particles, particle)] {
+            let (Some(new), Some(&old)) = (new, olds.get(&kind)) else { continue };
+            let end = old + kind.head();
+            let slots: Vec<(usize, usize)> = spans.iter().flat_map(|&(lo, hi)| self.slots_in(lo, hi)).collect();
+            for (s, t) in slots {
+                if (old..end).contains(&t) && !(a..b).contains(&s) {
+                    self.put_ptr(s, new + (t - old));
+                }
+            }
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    /// Replaces the event list of an effect (event addresses, at most the capacity).
+    pub fn set_events(&mut self, effect: usize, events: &[usize]) -> Result<()> {
+        let Some(arr) = self.ptr_at(effect + 0x38) else { return err("effect without event list") };
+        let cap = self.u16(effect + 0x42) as usize;
+        if events.len() > cap {
+            return err(format!("at most {cap} events"));
+        }
+        for i in 0..cap {
+            match events.get(i) {
+                Some(&e) => self.put_ptr(arr + 8 * i, e),
+                None => self.put(arr + 8 * i, &[0; 8]),
+            }
+        }
+        self.put(effect + 0x40, &(events.len() as u16).to_le_bytes());
+        self.refresh();
+        Ok(())
+    }
+
+    /// A new effect `new` copied from `src` (events included, they belong to the effect). `events` may repoint
+    /// events at other rules: `(event index, emitter name, particle name)`.
+    pub fn clone_effect(
+        &mut self,
+        src: &str,
+        new: &str,
+        repoint: &[(usize, Option<String>, Option<String>)],
+    ) -> Result<usize> {
+        let eff = self.clone_rule(Kind::Effects, src, new)?;
+        let spans = self.last_spans.clone();
+        let events = self.events(eff);
+        for (idx, em, pa) in repoint {
+            let Some(&ev) = events.get(*idx) else { return err(format!("{new}: no event {idx}")) };
+            let em = em.as_deref().map(|n| self.find(Kind::Emitters, n)).transpose()?;
+            let pa = pa.as_deref().map(|n| self.find(Kind::Particles, n)).transpose()?;
+            self.remap_interior(&spans, ev, em, pa)?;
+            self.set_event_rules(ev, em, pa)?;
+        }
+        Ok(eff)
+    }
+
+    /// Adds `name` to the texture name table of the root (`0x78` buckets, `0x80` bucket count, `0x88` entries): a
+    /// rule that names a texture the table does not know is not drawn.
+    pub fn register_texture(&mut self, name: &str) -> Result<bool> {
+        let h = joaat(name);
+        let (Some(bk), nb, n) = (self.ptr_at(0x78), self.u64(0x80), self.u64(0x88)) else {
+            return err("the root has no texture name table");
+        };
+        if nb == 0 {
+            return err("empty texture name table");
+        }
+        let slot = bk + 8 * (h as u64 % nb) as usize;
+        let mut p = self.u64(slot);
+        while p != 0 {
+            let Some(o) = self.target(p) else { break };
+            if self.u32(o) == h {
+                return Ok(false);
+            }
+            p = self.u64(o + 0x10);
+        }
+        let pos = align(self.v.len(), 16);
+        self.v.resize(pos, 0);
+        let mut ent = [0u8; 0x20];
+        ent[..4].copy_from_slice(&h.to_le_bytes());
+        ent[0x10..0x18].copy_from_slice(&self.u64(slot).to_le_bytes());
+        self.v.extend(ent);
+        self.put_ptr(slot, pos);
+        self.put(0x88, &(n + 1).to_le_bytes());
+        self.refresh();
+        Ok(true)
+    }
+
+    // ---- behaviours -------------------------------------------------------------------------------------
+
+    fn set_behaviour_list(&mut self, rule: usize, list: u64, blocks: &[usize]) {
+        let pos = align(self.v.len(), 16);
+        self.v.resize(pos, 0);
+        for &b in blocks {
+            self.v.extend((BASE + b as u64).to_le_bytes());
+        }
+        self.v.resize(align(self.v.len() + 16, 16), 0);
+        self.put_ptr(rule + list as usize, pos);
+        self.put_u16s(rule + list as usize + 8, blocks.len() as u16, blocks.len() as u16);
+        self.refresh();
+    }
+
+    /// Removes the behaviours of class `class` (e.g. `ptxu_Rotation`) from all lists of a particle rule.
+    pub fn remove_behaviour(&mut self, rule: usize, class: &str) -> Result<usize> {
+        let h = joaat(class);
+        let mut done = 0;
+        for list in ypt_model::BEHAVIOUR_LISTS {
+            let Some(arr) = self.ptr_at(rule + list as usize) else { continue };
+            let n = self.u16(rule + list as usize + 8) as usize;
+            let all: Vec<usize> = (0..n).filter_map(|i| self.ptr_at(arr + 8 * i)).collect();
+            let keep: Vec<usize> = all.iter().copied().filter(|&b| self.u32(b + 0x18) != h).collect();
+            if keep.len() != all.len() {
+                done += all.len() - keep.len();
+                self.set_behaviour_list(rule, list, &keep);
+            }
+        }
+        if done == 0 {
+            return err(format!("behaviour {class} not present"));
+        }
+        Ok(done)
+    }
+
+    // ---- shader -----------------------------------------------------------------------------------------
+
+    /// Sets a shader variable of a particle rule (vector kinds 2..=5) by name.
+    pub fn set_shader_var(&mut self, rule: usize, name: &str, value: &[f32]) -> Result<()> {
+        let h = joaat(name);
+        let Some(arr) = self.ptr_at(rule + 0x220) else { return err("the rule has no shader variables") };
+        for i in 0..self.u16(rule + 0x228) as usize {
+            let Some(var) = self.ptr_at(arr + 8 * i) else { continue };
+            if self.u32(var + 0x10) == h {
+                let kind = self.u32(var + 0x14);
+                if !(2..=5).contains(&kind) || value.len() > 4 {
+                    return err(format!("shader variable '{name}' is not a vector of at most 4 values"));
+                }
+                for (k, f) in value.iter().enumerate() {
+                    self.put(var + 0x20 + 4 * k, &f.to_le_bytes());
+                }
+                return Ok(());
+            }
+        }
+        err(format!("shader variable '{name}' not found"))
+    }
+
+    /// Sets the shader technique of a particle rule (joaat of the name at `0x278`).
+    pub fn set_technique(&mut self, rule: usize, technique: &str) {
+        self.put(rule + 0x278, &joaat(technique).to_le_bytes());
+    }
+}
+
+/// Position in the new data for a block that was at `a` in the old data: keeps `a % 16` in the copy (the copy starts
+/// at `base` + position).
+fn fix_mod(len: usize, a: usize, base: usize) -> usize {
+    let want = a % 16;
+    let have = (base + len) % 16;
+    len + (want + 16 - have) % 16
 }
 
 fn f16_to_f32(h: u16) -> f32 {
@@ -677,5 +1137,13 @@ mod tests {
         let keys = [Key { time: 0.0, value: [0.0; 4] }, Key { time: 1.0, value: [1.0, 2.0, 0.0, 0.0] }];
         assert_eq!(sample(&keys, 0.5), vec![0.5, 1.0, 0.0, 0.0]);
         assert_eq!(sample(&keys, 2.0), vec![1.0, 2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_copy_keeps_the_alignment_of_the_original() {
+        // original at 0x1008 (8 mod 16), copies start at 0x2000: position 8 keeps 8 mod 16
+        assert_eq!(fix_mod(0, 0x1008, 0x2000), 8);
+        assert_eq!(fix_mod(8, 0x1008, 0x2000), 8);
+        assert_eq!(fix_mod(9, 0x1008, 0x2000), 24);
     }
 }
