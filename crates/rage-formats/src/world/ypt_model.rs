@@ -21,6 +21,8 @@ const EMITTER_NAME: u64 = 0x20;
 const PARTICLE_NAME: u64 = 0x190;
 /// Size of the head of an emitter rule (its inline keyframe properties live inside).
 const EMITTER_SIZE: u64 = 0x260;
+/// How far into an object an emitter rule points at the emission domain properties are searched.
+const DOMAIN_WINDOW: u64 = 0x300;
 /// Behaviour lists of a particle rule: all, updaters, updaters, drawable.
 pub const BEHAVIOUR_LISTS: [u64; 4] = [0x198, 0x1a8, 0x1b8, 0x1d8];
 const BEHAVIOUR_CLASS: u64 = 0x18;
@@ -350,20 +352,33 @@ fn shader_vars(res: &Resource, rule: u64) -> Result<Vec<ShaderVar>, ResourceErro
 }
 
 fn emitter_keyframes(res: &Resource, rule: u64) -> Result<Vec<KeyframeList>, ResourceError> {
-    let wanted: Vec<(u32, String)> = EMITTER_PROPS
-        .iter()
-        .map(|p| format!("ptxEmitterRule:m_{p}KFP"))
-        .chain(DOMAIN_PROPS.iter().map(|p| (*p).to_owned()))
-        .map(|n| (joaat(&n), n))
-        .collect();
+    let own: Vec<(u32, String)> =
+        EMITTER_PROPS.iter().map(|p| format!("ptxEmitterRule:m_{p}KFP")).map(|n| (joaat(&n), n)).collect();
+    let domains: Vec<(u32, String)> = DOMAIN_PROPS.iter().map(|n| (joaat(n), (*n).to_owned())).collect();
     let mut out = Vec::new();
+    let mut scan = |from: u64, len: u64, wanted: &[(u32, String)]| -> Result<(), ResourceError> {
+        let mut at = from;
+        while at + 0x18 <= from + len {
+            if let Ok(hash) = res.u32(at)
+                && let Some((_, full)) = wanted.iter().find(|(h, _)| *h == hash)
+                && !out.iter().any(|k: &KeyframeList| k.name == *full)
+                && let Some(list) = read_property(res, at, full)?
+            {
+                out.push(list);
+            }
+            at += 8;
+        }
+        Ok(())
+    };
+    scan(rule, EMITTER_SIZE, &own)?;
+    // the domains are objects the rule points at
     let mut at = rule;
-    while at + 0x18 <= rule + EMITTER_SIZE {
-        if let Ok(hash) = res.u32(at)
-            && let Some((_, full)) = wanted.iter().find(|(h, _)| *h == hash)
-            && let Some(list) = read_property(res, at, full)?
+    while at + 8 <= rule + EMITTER_SIZE {
+        if let Ok(ptr) = res.u64(at)
+            && ptr >= Resource::ROOT
+            && res.bytes(ptr, DOMAIN_WINDOW as usize).is_ok()
         {
-            out.push(list);
+            scan(ptr, DOMAIN_WINDOW, &domains)?;
         }
         at += 8;
     }
