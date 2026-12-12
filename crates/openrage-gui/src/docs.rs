@@ -18,6 +18,10 @@ pub(crate) fn read_vpath(game_dir: &Path, vpath: &str, keys: Option<Arc<GtaVKeys
         Node::Rpf8File(rpf, i) => {
             let entry =
                 rpf.entries().and_then(|e| e.get(i)).ok_or_else(|| anyhow::anyhow!("archive table not readable"))?;
+            // A particle file is edited as a whole resource file (header and pages), not as its pages only.
+            if vpath.to_ascii_lowercase().ends_with(".ypt") && entry.resource_version().is_some() {
+                return Ok(rpf.resource_file(entry)?);
+            }
             Ok(rpf.read(entry)?)
         }
         Node::Gta4File(a, id) => Ok(a.read(id)?),
