@@ -1904,8 +1904,10 @@ fn rdr2_drawables(
             .collect()
     } else if lower.ends_with(".yft") {
         Vec::new()
+    } else if lower.ends_with(".ybn") {
+        vec![(stem.to_owned(), rage_formats::ybn::parse_rdr2(res)?.0)]
     } else {
-        bail!("{name}: only .ydr, .ydd and .yft models of Red Dead Redemption 2 can be shown so far");
+        bail!("{name}: only .ydr, .ydd, .yft and .ybn models of Red Dead Redemption 2 can be shown so far");
     })
 }
 
