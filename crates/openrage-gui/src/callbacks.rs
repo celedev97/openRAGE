@@ -241,6 +241,10 @@ fn open_scene_row(ui: &AppWindow, i: i32) -> bool {
 }
 
 fn open_document_row(ui: &AppWindow, i: i32) -> bool {
+    if let Some(vpath) = row_vpath_if(i, navigate::is_particle_file) {
+        open_editor(ui, vpath);
+        return true;
+    }
     if let Some(vpath) = row_vpath_if(i, is_text_file) {
         open_text_file(ui, vpath);
         return true;
@@ -643,6 +647,7 @@ fn wire_settings(ui: &AppWindow) {
     let w = ui.as_weak();
     ui.on_edit_mode_changed(move |on| {
         editor::set_editable(on);
+        crate::particles_ui::set_editable(on);
         if let Some(ui) = w.upgrade() {
             history::refresh(&ui);
         }

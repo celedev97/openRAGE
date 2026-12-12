@@ -18,6 +18,10 @@ pub(crate) fn read_vpath(game_dir: &Path, vpath: &str, keys: Option<Arc<GtaVKeys
         Node::Rpf8File(rpf, i) => {
             let entry =
                 rpf.entries().and_then(|e| e.get(i)).ok_or_else(|| anyhow::anyhow!("archive table not readable"))?;
+            // A particle file is edited as a whole resource file (header and pages), not as its pages only.
+            if vpath.to_ascii_lowercase().ends_with(".ypt") && entry.resource_version().is_some() {
+                return Ok(rpf.resource_file(entry)?);
+            }
             Ok(rpf.read(entry)?)
         }
         Node::Gta4File(a, id) => Ok(a.read(id)?),
@@ -117,6 +121,16 @@ pub(crate) fn open_editor(ui: &AppWindow, vpath: String) {
         return;
     }
     ui.set_status(format!("Opening {vpath} …").into());
+    if vpath.to_ascii_lowercase().ends_with(".ypt") {
+        // Red Dead Redemption 2 particle file: effects, parts and values in a window of its own.
+        let opened =
+            read_file(ui, &vpath).map_err(|e| format!("{e:#}")).and_then(|d| particles_ui::open(ui, vpath.clone(), d));
+        match opened {
+            Ok(()) => ui.set_status(SharedString::new()),
+            Err(e) => show_error(ui, format!("Cannot open {vpath}: {e}")),
+        }
+        return;
+    }
     if vpath.to_ascii_lowercase().ends_with(".wpl") {
         // GTA IV placement file: as text, converted back on saving.
         let game = with_app(|a| a.game_dir.clone());

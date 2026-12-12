@@ -1,0 +1,369 @@
+// The ParticleWindow: a Red Dead Redemption 2 particle file as effects, their parts and the values of each part.
+// All user-visible strings go through @tr() so the UI can be translated.
+
+import { ListView, Palette } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { AccentButton, Button, CopyText, EditModeStrip, UnlockDialog, WindowFooter } from "../widgets.slint";
+
+/// A line of the values list: a heading (what the values are) or one keyframe (a point of the curve).
+export struct ParticleRow {
+    heading: bool,
+    title: string,
+    hint: string,
+    time: string,
+    a: string,
+    b: string,
+    c: string,
+    d: string,
+    has-colour: bool,
+    colour: color,
+}
+
+/// A choice in the effect and part lists.
+export struct ParticleItem {
+    title: string,
+    detail: string,
+}
+
+component Cell inherits Rectangle {
+    in property <string> value;
+    in property <bool> enabled: true;
+    callback edited(string);
+    width: 78px;
+    height: 28px;
+    border-radius: Theme.radius-s;
+    background: Theme.surface;
+    border-width: 1px;
+    border-color: Theme.border;
+    input := TextInput {
+        x: 6px;
+        width: parent.width - 12px;
+        text: root.value;
+        enabled: root.enabled;
+        read-only: !root.enabled;
+        vertical-alignment: center;
+        color: Theme.text;
+        font-size: Theme.font-body;
+        single-line: true;
+        accepted => { root.edited(self.text); }
+    }
+    // Leaving the field applies it too.
+    changed input-focus => { if (!root.input-focus && input.text != root.value) { root.edited(input.text); } }
+    property <bool> input-focus: input.has-focus;
+    states [
+        focused when input.has-focus: { border-color: Theme.accent; }
+    ]
+}
+
+component PickList inherits Rectangle {
+    in property <[ParticleItem]> items;
+    in property <int> current;
+    callback picked(int);
+    border-radius: Theme.radius-m;
+    border-width: 1px;
+    border-color: Theme.card-outline;
+    clip: true;
+    ListView {
+        for item[i] in root.items: Rectangle {
+            height: 44px;
+            background: i == root.current ? Theme.accent-subtle : ta.has-hover ? Theme.hover : transparent;
+            VerticalLayout {
+                padding-left: Theme.space-m;
+                padding-right: Theme.space-m;
+                alignment: center;
+                Text {
+                    text: item.title;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-weight: i == root.current ? 600 : 400;
+                }
+                Text {
+                    text: item.detail;
+                    overflow: elide;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-small;
+                }
+            }
+            ta := TouchArea { clicked => { root.picked(i); } }
+        }
+    }
+}
+
+export component ParticleWindow inherits Window {
+    in property <string> overlay-folder: "mods";
+    in property <bool> write-in-game;
+    title: (root.modified ? "• " : "") + root.heading + " — OpenRAGE";
+    icon: @image-url("../logo.svg");
+    preferred-width: 1180px;
+    preferred-height: 780px;
+    min-width: 820px;
+    min-height: 420px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    in property <string> heading;
+    in property <string> path;
+    in property <bool> editable;
+    in-out property <bool> modified;
+    in property <bool> saving;
+    in property <string> status;
+    in-out property <bool> unlock-visible;
+
+    in property <[ParticleItem]> effects;
+    in-out property <int> effect;
+    in property <[ParticleItem]> parts;
+    in-out property <int> part;
+    /// 0: what the part looks like (particle), 1: how it is spawned (emitter).
+    in-out property <int> kind;
+    in property <string> kind-help;
+    in property <[ParticleRow]> rows;
+    in property <string> legend: "time";
+    in-out property <string> copy-name;
+
+    callback pick-effect(int);
+    callback pick-part(int);
+    callback pick-kind(int);
+    callback edit-cell(int, int, string);
+    callback duplicate(string);
+    callback save();
+    callback set-edit-mode(bool);
+    callback copy-path();
+
+    changed theme-mode => { root.apply-theme(); }
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    property <bool> can-edit: root.editable && !root.saving;
+
+    VerticalLayout {
+        Rectangle {
+            HorizontalLayout {
+                padding: Theme.space-l;
+                padding-left: Theme.space-xl;
+                padding-right: Theme.space-xl;
+                spacing: Theme.space-m;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text {
+                        text: (root.modified ? "• " : "") + root.heading;
+                        font-size: Theme.font-title;
+                        font-weight: 600;
+                        overflow: elide;
+                        color: Theme.text;
+                    }
+                    Text {
+                        text: root.path;
+                        font-size: Theme.font-small;
+                        overflow: elide;
+                        color: Theme.text-muted;
+                    }
+                }
+                AccentButton {
+                    text: @tr("Save (Ctrl+S)");
+                    icon: @image-url("../icons/import.svg");
+                    enabled: root.can-edit && root.modified;
+                    clicked => { root.save(); }
+                }
+            }
+        }
+        if root.editable: EditModeStrip {
+            folder: root.overlay-folder;
+            in-game: root.write-in-game;
+            lock => { root.set-edit-mode(false); }
+        }
+        if !root.editable: Rectangle {
+            height: 40px;
+            background: Theme.accent-subtle;
+            HorizontalLayout {
+                padding-left: Theme.space-xl;
+                padding-right: Theme.space-xl;
+                spacing: Theme.space-s;
+                Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    color: Theme.text;
+                    text: @tr("Read-only. Unlock editing to change values; saving writes into the {} folder and can be undone.", root.overlay-folder);
+                }
+                Button {
+                    y: (parent.height - self.height) / 2;
+                    text: @tr("Unlock editing…");
+                    clicked => { root.unlock-visible = true; }
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            padding: Theme.space-l;
+            padding-left: Theme.space-xl;
+            padding-right: Theme.space-xl;
+            spacing: Theme.space-l;
+            // 1. effects
+            VerticalLayout {
+                width: 280px;
+                spacing: Theme.space-s;
+                Text { text: @tr("1. Effect"); font-weight: 600; color: Theme.text; }
+                Text {
+                    text: @tr("What the game starts by name.");
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                PickList {
+                    vertical-stretch: 1;
+                    items: root.effects;
+                    current: root.effect;
+                    picked(i) => { root.pick-effect(i); }
+                }
+                Text {
+                    text: @tr("Make a copy of this effect");
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-s;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 30px;
+                        border-radius: Theme.radius-s;
+                        border-width: 1px;
+                        border-color: Theme.card-outline;
+                        background: Theme.surface;
+                        TextInput {
+                            x: 8px;
+                            width: parent.width - 16px;
+                            text <=> root.copy-name;
+                            vertical-alignment: center;
+                            color: Theme.text;
+                            enabled: root.can-edit;
+                            single-line: true;
+                            accepted => { root.duplicate(root.copy-name); }
+                        }
+                        if root.copy-name == "": Text {
+                            x: 8px;
+                            vertical-alignment: center;
+                            text: @tr("new name");
+                            color: Theme.text-faint;
+                        }
+                    }
+                    Button {
+                        text: @tr("Copy");
+                        enabled: root.can-edit && root.copy-name != "";
+                        clicked => { root.duplicate(root.copy-name); }
+                    }
+                }
+            }
+            // 2. parts
+            VerticalLayout {
+                width: 280px;
+                spacing: Theme.space-s;
+                Text { text: @tr("2. Part of the effect"); font-weight: 600; color: Theme.text; }
+                Text {
+                    text: @tr("Each part is one kind of particle (smoke, sparks, glow…).");
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                PickList {
+                    vertical-stretch: 1;
+                    items: root.parts;
+                    current: root.part;
+                    picked(i) => { root.pick-part(i); }
+                }
+            }
+            // 3. values
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Theme.space-s;
+                Text { text: @tr("3. Values"); font-weight: 600; color: Theme.text; }
+                HorizontalLayout {
+                    spacing: Theme.space-s;
+                    Button {
+                        text: @tr("How it looks");
+                        primary: root.kind == 0;
+                        clicked => { root.pick-kind(0); }
+                    }
+                    Button {
+                        text: @tr("How it is spawned");
+                        primary: root.kind == 1;
+                        clicked => { root.pick-kind(1); }
+                    }
+                }
+                Text {
+                    text: root.kind-help;
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Theme.radius-m;
+                    border-width: 1px;
+                    border-color: Theme.card-outline;
+                    clip: true;
+                    ListView {
+                        for row[i] in root.rows: Rectangle {
+                            height: row.heading ? 54px : 36px;
+                            background: row.heading ? Theme.surface : transparent;
+                            if row.heading: VerticalLayout {
+                                padding-left: Theme.space-m;
+                                alignment: center;
+                                Text { text: row.title; font-weight: 600; color: Theme.text; overflow: elide; }
+                                Text { text: row.hint; font-size: Theme.font-small; color: Theme.text-muted; overflow: elide; }
+                            }
+                            if !row.heading: HorizontalLayout {
+                                padding-left: Theme.space-xl;
+                                spacing: Theme.space-s;
+                                alignment: start;
+                                Rectangle { width: 28px; height: 28px; y: 4px; border-radius: Theme.radius-s;
+                                    background: row.has-colour ? row.colour : transparent;
+                                    border-width: row.has-colour ? 1px : 0px; border-color: Theme.border; }
+                                Cell { y: 4px; value: row.time; enabled: root.can-edit; edited(t) => { root.edit-cell(i, 0, t); } }
+                                Cell { y: 4px; value: row.a; enabled: root.can-edit; edited(t) => { root.edit-cell(i, 1, t); } }
+                                Cell { y: 4px; value: row.b; enabled: root.can-edit; edited(t) => { root.edit-cell(i, 2, t); } }
+                                Cell { y: 4px; value: row.c; enabled: root.can-edit; edited(t) => { root.edit-cell(i, 3, t); } }
+                                Cell { y: 4px; value: row.d; enabled: root.can-edit; edited(t) => { root.edit-cell(i, 4, t); } }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: @tr("Each line is a point of a curve over the particle's life: time 0 = born, 1 = gone. Press Enter after a value.");
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        WindowFooter {
+            compact: true;
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                CopyText {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.status;
+                    vertical-alignment: center;
+                    font-size: Theme.font-small;
+                    color: Theme.text-muted;
+                }
+            }
+        }
+    }
+
+    if root.unlock-visible: UnlockDialog {
+        folder: root.overlay-folder;
+        in-game: root.write-in-game;
+        width: root.width;
+        height: root.height;
+        confirm => {
+            root.unlock-visible = false;
+            root.set-edit-mode(true);
+        }
+        cancel => { root.unlock-visible = false; }
+    }
+
+    init => { root.apply-theme(); }
+}
