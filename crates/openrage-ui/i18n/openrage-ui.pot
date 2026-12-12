@@ -3603,6 +3603,18 @@ msgstr ""
 msgid "How it is spawned"
 msgstr ""
 
+#: crates/openrage-ui/ui/windows/particles.slint:297
+msgid "This effect makes no particles to draw."
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:305
+msgid "Restart"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:311
+msgid "Approximate view from the side: the game draws textures and shaders."
+msgstr ""
+
 #: crates/openrage-ui/ui/windows/particles.slint:332
 msgid "Each line is a point of a curve over the particle's life: time 0 = born, 1 = gone. Press Enter after a value."
 msgstr ""
@@ -5434,4 +5446,3 @@ msgstr ""
 #: crates/openrage-ui/ui/windows/main.slint
 msgid "Handling (vehiclehandling.#mt)"
 msgstr ""
-

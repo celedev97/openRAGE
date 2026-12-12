@@ -8,6 +8,7 @@ use std::rc::Rc;
 use rage_formats::ypt_edit::Ypt;
 use rage_formats::ypt_model::{self, Key, KeyframeList, ParticleModel};
 use rage_formats::ypt_script::run_line;
+use rage_formats::ypt_sim::Sim;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::{AppWindow, ParticleItem, ParticleRow, ParticleWindow};
@@ -33,6 +34,7 @@ struct State {
     /// What the value rows stand for: (list, key) of `shown`, `None` for a heading.
     rows: Vec<Option<(usize, usize)>>,
     shown: Vec<Shown>,
+    sim: Sim,
 }
 
 thread_local! {
@@ -61,6 +63,7 @@ pub(crate) fn open(ui: &AppWindow, vpath: String, data: Vec<u8>) -> Result<(), S
     win.set_heading(name.clone().into());
     win.set_path(vpath.clone().into());
     win.set_editable(ui.get_edit_mode());
+    let sim = Sim::new(&model, 0);
     let st = Rc::new(RefCell::new(State {
         vpath,
         name,
@@ -73,18 +76,31 @@ pub(crate) fn open(ui: &AppWindow, vpath: String, data: Vec<u8>) -> Result<(), S
         emitter: false,
         rows: Vec::new(),
         shown: Vec::new(),
+        sim,
     }));
     fill_all(&win, &mut st.borrow_mut());
     win.set_status(
         "Pick an effect, then one of its parts, then change the numbers. Nothing is written until you save.".into(),
     );
     wire(&win, ui, &st);
+    // The picture of the effect moves: a step every 33 ms.
+    let timer = Rc::new(slint::Timer::default());
+    {
+        let (w, s) = (win.as_weak(), Rc::clone(&st));
+        timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
+            let Some(win) = w.upgrade() else { return };
+            let mut st = s.borrow_mut();
+            st.sim.step(1.0 / 30.0);
+            draw(&win, &st.sim);
+        });
+    }
     let id = NEXT.with(|n| {
         n.set(n.get() + 1);
         n.get()
     });
     OPEN.with(|o| o.borrow_mut().push((id, win.clone_strong())));
     win.window().on_close_requested(move || {
+        timer.stop();
         OPEN.with(|o| o.borrow_mut().retain(|(i, _)| *i != id));
         slint::CloseRequestResponse::HideWindow
     });
@@ -103,6 +119,7 @@ fn wire(win: &ParticleWindow, ui: &AppWindow, st: &Rc<RefCell<State>>) {
         let mut st = s.borrow_mut();
         st.effect = i.max(0) as usize;
         st.part = 0;
+        new_sim(&mut st);
         fill_parts(&win, &st);
         fill_rows(&win, &mut st);
     });
@@ -127,7 +144,13 @@ fn wire(win: &ParticleWindow, ui: &AppWindow, st: &Rc<RefCell<State>>) {
         let Some(win) = w.upgrade() else { return };
         let mut st = s.borrow_mut();
         match edit_cell(&mut st, row as usize, col as usize, text.as_str()) {
-            Ok(()) => win.set_modified(true),
+            Ok(()) => match flush(&mut st) {
+                Ok(()) => {
+                    win.set_modified(true);
+                    new_sim(&mut st);
+                }
+                Err(e) => win.set_status(format!("Cannot apply the value: {e}").into()),
+            },
             Err(e) => win.set_status(e.into()),
         }
         fill_rows(&win, &mut st);
@@ -140,12 +163,15 @@ fn wire(win: &ParticleWindow, ui: &AppWindow, st: &Rc<RefCell<State>>) {
             Ok(msg) => {
                 win.set_modified(true);
                 win.set_copy_name(SharedString::new());
+                new_sim(&mut st);
                 fill_all(&win, &mut st);
                 win.set_status(msg.into());
             }
             Err(e) => win.set_status(format!("Cannot make the copy: {e}").into()),
         }
     });
+    let s = Rc::clone(st);
+    win.on_restart(move || s.borrow_mut().sim.reset());
     let main = ui.as_weak();
     win.on_set_edit_mode(move |on| {
         if let Some(ui) = main.upgrade() {
@@ -186,6 +212,16 @@ fn wire(win: &ParticleWindow, ui: &AppWindow, st: &Rc<RefCell<State>>) {
     });
 }
 
+const PREVIEW: (u32, u32) = (560, 190);
+
+fn draw(win: &ParticleWindow, sim: &Sim) {
+    let rgba = sim.render(PREVIEW.0 as usize, PREVIEW.1 as usize);
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(PREVIEW.0, PREVIEW.1);
+    buf.make_mut_bytes().copy_from_slice(&rgba);
+    win.set_preview(slint::Image::from_rgba8(buf));
+    win.set_preview_empty(sim.is_empty());
+}
+
 fn fill_all(win: &ParticleWindow, st: &mut State) {
     let items: Vec<ParticleItem> = st
         .model
@@ -201,6 +237,10 @@ fn fill_all(win: &ParticleWindow, st: &mut State) {
     fill_parts(win, st);
     win.set_kind(i32::from(st.emitter));
     fill_rows(win, st);
+}
+
+fn new_sim(st: &mut State) {
+    st.sim = Sim::new(&st.model, st.effect);
 }
 
 fn fill_parts(win: &ParticleWindow, st: &State) {
