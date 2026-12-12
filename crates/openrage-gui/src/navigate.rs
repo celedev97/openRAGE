@@ -460,7 +460,7 @@ pub(crate) fn is_meta_file(item: &Item) -> bool {
 pub(crate) fn is_openable(item: &Item) -> bool {
     item.vpath.is_some()
         || item.kind.is_container()
-        || (item.kind == ItemKind::Resource && browser::is_texture_dict(&item.name))
+        || (item.kind == ItemKind::Resource && browser::is_texture_dict(&item.name) && !is_particle_file(item))
         || (item.kind == ItemKind::File && browser::is_audio(&item.name))
 }
 
