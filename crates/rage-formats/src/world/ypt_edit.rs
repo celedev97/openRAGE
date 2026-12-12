@@ -1070,7 +1070,11 @@ mod tests {
         let (y, res) = edited();
         let out = y.to_resource();
         assert_eq!(&out.system[..res.system.len()], &res.system[..]);
-        assert!(out.system.len() % 0x1000 == 0 && out.graphics.len() % 0x1000 == 0 && out.system[res.system.len()..].iter().all(|&b| b == 0));
+        assert!(
+            out.system.len() % 0x1000 == 0
+                && out.graphics.len() % 0x1000 == 0
+                && out.system[res.system.len()..].iter().all(|&b| b == 0)
+        );
     }
 
     #[test]
