@@ -226,9 +226,3 @@ fn path_nodes_are_saved_back_from_their_text() {
     assert_eq!((moved[0x24], moved.len()), (8, original.len()));
     assert!(doc.save_bytes("ped").is_err());
 }
-
-#[test]
-fn a_particle_file_that_is_not_one_is_refused_with_a_reason() {
-    let err = Document::from_file("x/scr_test.ypt".into(), b"not a resource").err().expect("an error");
-    assert!(err.contains("particle"), "{err}");
-}

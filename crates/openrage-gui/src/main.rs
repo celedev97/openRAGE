@@ -50,6 +50,7 @@ mod oiv_create_ui;
 mod oiv_install_ui;
 mod openformats_ui;
 mod os_events;
+mod particles_ui;
 mod player;
 mod plugins;
 mod plugins_ui;

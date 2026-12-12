@@ -3563,6 +3563,50 @@ msgstr ""
 msgid "The icon has to be a PNG image."
 msgstr ""
 
+#: crates/openrage-ui/ui/windows/particles.slint:187
+msgid "Read-only. Unlock editing to change values; saving writes into the {} folder and can be undone."
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:206
+msgid "1. Effect"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:208
+msgid "What the game starts by name."
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:220
+msgid "Make a copy of this effect"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:246
+msgid "new name"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:261
+msgid "2. Part of the effect"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:263
+msgid "Each part is one kind of particle (smoke, sparks, glow…)."
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:279
+msgid "3. Values"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:283
+msgid "How it looks"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:288
+msgid "How it is spawned"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/particles.slint:332
+msgid "Each line is a point of a curve over the particle's life: time 0 = born, 1 = gone. Press Enter after a value."
+msgstr ""
+
 #: crates/openrage-ui/ui/windows/player.slint:188
 msgid "Back 5 seconds (←)"
 msgstr ""
@@ -5390,3 +5434,4 @@ msgstr ""
 #: crates/openrage-ui/ui/windows/main.slint
 msgid "Handling (vehiclehandling.#mt)"
 msgstr ""
+
