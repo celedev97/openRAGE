@@ -96,11 +96,12 @@ impl Ypt {
         Ok(y)
     }
 
-    /// The pages, padded to 0x1000 (the packers fail on some sizes otherwise), as a resource.
+    /// The pages as a resource. The game refuses (a RAGE placement error) loose files whose virtual segment is
+    /// not a whole number of 0x10000 bytes once it is larger than 0x8000; the physical one is padded to 0x1000.
     pub fn to_resource(&self) -> Resource {
         let mut v = self.v.clone();
         let mut p = self.p.clone();
-        v.resize(align(v.len(), 0x1000), 0);
+        v.resize(align(v.len(), if v.len() > 0x8000 { 0x10000 } else { 0x1000 }), 0);
         p.resize(align(p.len(), 0x1000), 0);
         Resource { version: 81, system: v, graphics: p }
     }
@@ -609,7 +610,7 @@ mod tests {
         let (y, res) = edited();
         let out = y.to_resource();
         assert_eq!(&out.system[..res.system.len()], &res.system[..]);
-        assert!(out.system.len() % 0x1000 == 0 && out.system[res.system.len()..].iter().all(|&b| b == 0));
+        assert!(out.system.len() % 0x1000 == 0 && out.graphics.len() % 0x1000 == 0 && out.system[res.system.len()..].iter().all(|&b| b == 0));
     }
 
     #[test]
