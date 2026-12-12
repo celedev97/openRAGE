@@ -86,6 +86,33 @@ fn dict_or_error(dict: Result<rage_formats::ytd::TextureDictionary, String>) -> 
     }
 }
 
+/// The facts and the effects of a Red Dead Redemption 2 particle file.
+fn particle_preview(res: Result<rage_resource::Resource, String>) -> Shown {
+    let model = res.and_then(|r| rage_formats::ypt_model::parse(&r).map_err(|e| e.to_string()));
+    match model {
+        Ok(m) => {
+            let meta = vec![
+                kv("Asset", &m.name),
+                kv("Effects", m.effects.len()),
+                kv("Emitter rules", m.emitters.len()),
+                kv("Particle rules", m.particles.len()),
+                note("Right-click → Edit as text to change values, names and copies."),
+            ];
+            let text: String = m
+                .effects
+                .iter()
+                .map(|e| {
+                    let rules: Vec<String> =
+                        e.events.iter().filter_map(|ev| ev.particle.map(|i| m.particles[i].name.clone())).collect();
+                    format!("{}: {}\n", e.name, rules.join(", "))
+                })
+                .collect();
+            (meta, text, None)
+        }
+        Err(e) => (vec![kv("Error", e)], String::new(), None),
+    }
+}
+
 /// The preview of a texture dictionary in an archive; any other source is handed back.
 pub(super) fn dictionary_preview(source: PreviewSource) -> Result<Shown, PreviewSource> {
     match source {
@@ -103,6 +130,13 @@ pub(super) fn dictionary_preview(source: PreviewSource) -> Result<Shown, Preview
                 .map_err(|e| e.to_string())
                 .and_then(|r| rage_formats::ytd::parse_gta4(&r).map_err(|e| e.to_string())),
         )),
+        // A Red Dead Redemption 2 particle file (version 81) holds particle rules, not textures.
+        PreviewSource::Entry(rpf, id)
+            if rpf.entry(id).name.to_ascii_lowercase().ends_with(".ypt")
+                && rpf.entry(id).resource_version() == Some(81) =>
+        {
+            Ok(particle_preview(rpf.read_resource(id).map_err(|e| e.to_string())))
+        }
         PreviewSource::Entry(rpf, id) if browser::is_texture_dict(&rpf.entry(id).name) => Ok(dict_or_error(
             rpf.read_resource(id)
                 .map_err(|e| e.to_string())
