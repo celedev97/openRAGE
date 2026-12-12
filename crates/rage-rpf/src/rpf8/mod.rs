@@ -805,6 +805,28 @@ pub fn oodle_stored_resource_file(file: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A loose `RSC8` file for `res` with the header of `original` (version, flag nibbles), the sizes of the new pages
+/// and no compression. `None` if `original` is not an `RSC8` file. Pages are padded to a multiple of 16 bytes.
+pub fn resource_file_from(original: &[u8], res: &rage_resource::Resource) -> Option<Vec<u8>> {
+    if original.len() < 16 || u32::from_le_bytes(original[0..4].try_into().ok()?) != RSC8_MAGIC {
+        return None;
+    }
+    let info = u32::from_le_bytes(original[4..8].try_into().ok()?);
+    let flags = u64::from_le_bytes(original[8..16].try_into().ok()?);
+    let (sys, gfx) = (res.system.len() as u64, res.graphics.len() as u64);
+    if sys % 16 != 0 || gfx % 16 != 0 || sys > 0xFFFF_FFF0 || gfx > 0xFFFF_FFF0 {
+        return None;
+    }
+    let new = ((flags & 0xF) | sys) | (((flags >> 32 & 0xF) | gfx) << 32);
+    let mut out = Vec::with_capacity(16 + res.system.len() + res.graphics.len());
+    out.extend(RSC8_MAGIC.to_le_bytes());
+    out.extend(uncompressed_info(info).to_le_bytes());
+    out.extend(new.to_le_bytes());
+    out.extend_from_slice(&res.system);
+    out.extend_from_slice(&res.graphics);
+    Some(out)
+}
+
 /// Reads a resource saved as a file of its own (`RSC8` header, uncompressed
 /// or Oodle pages, as [`Rpf8::resource_file`] writes it), e.g. a replacement in LML's
 /// replace folder.
