@@ -76,46 +76,56 @@ pub fn apply(
     apply_inner(res, system_flags, graphics_flags, dict, edits, false)
 }
 
-/// Red Dead Redemption 2 (`ytd::parse_rdr2`): replaces textures in place by
-/// ones of the same format, size, depth and mip count, writing their pixels
-/// into the padded layout the game stores. Returns the changed resource
-/// (same pages, same sizes). Adding and removing textures, and other shapes,
-/// are not supported yet.
+/// The result of editing an RDR2 dictionary.
+#[derive(Clone)]
+pub struct Rdr2Edit {
+    pub resource: Resource,
+    /// True if only pixel data was overwritten (same pages, same sizes).
+    pub in_place: bool,
+    pub replaced: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// Red Dead Redemption 2 (`ytd::parse_rdr2`): replaces, adds and removes
+/// textures. Replacements of the same shape (format, size, depth, mip count)
+/// overwrite the pixels in the padded layout the game stores, and the
+/// resource keeps its pages and sizes; any other edit rebuilds the dictionary
+/// ([`rdr2`]), so the caller must store the new segment sizes.
 pub fn apply_rdr2(res: &Resource, dict: &TextureDictionary, edits: &[Edit]) -> Result<Resource, ResourceError> {
+    Ok(edit_rdr2(res, dict, edits)?.resource)
+}
+
+/// [`apply_rdr2`] with what happened.
+pub fn edit_rdr2(res: &Resource, dict: &TextureDictionary, edits: &[Edit]) -> Result<Rdr2Edit, ResourceError> {
     if !dict.errors.is_empty() {
         return Err(bad(format!("dictionary has unreadable textures ({}); refusing to rewrite it", dict.errors[0])));
     }
     if dict.layout != crate::ytd::Layout::Rdr2 {
         return Err(bad("not a Red Dead Redemption 2 dictionary (version 2)"));
     }
+    check_edits(edits)?;
+    if is_in_place(dict, edits) {
+        let resource = overwrite_rdr2_pixels(res, dict, edits)?;
+        return Ok(Rdr2Edit { resource, in_place: true, replaced: edits.len(), added: 0, removed: 0 });
+    }
+    let mut merged = Merged { list: Vec::new(), replaced: 0, added: 0, removed: 0 };
+    merged.list.extend(dict.textures.iter().zip(&dict.stored).map(|(t, s)| (t.clone(), s.template.clone(), false)));
+    for e in edits {
+        merged.apply(dict, e)?;
+    }
+    let (replaced, added, removed) = (merged.replaced, merged.added, merged.removed);
+    let resource = rdr2::build(dict, merged)?;
+    Ok(Rdr2Edit { resource, in_place: false, replaced, added, removed })
+}
+
+/// Writes the pixels of same-shape replacements into the padded layout.
+fn overwrite_rdr2_pixels(res: &Resource, dict: &TextureDictionary, edits: &[Edit]) -> Result<Resource, ResourceError> {
     let list = res.u64(Resource::ROOT + 0x30)?;
     let mut out = res.clone();
     for e in edits {
-        let t = match e {
-            Edit::Set(t) => t,
-            Edit::Remove(n) => {
-                return Err(bad(format!("{n}: removing textures from RDR2 dictionaries is not supported yet")));
-            }
-        };
-        let Some(i) = dict.textures.iter().position(|x| x.name.eq_ignore_ascii_case(&t.name)) else {
-            return Err(bad(format!("{}: adding textures to RDR2 dictionaries is not supported yet", t.name)));
-        };
-        let old = &dict.textures[i];
-        if !same_shape(old, t) {
-            return Err(bad(format!(
-                "{}: RDR2 textures can only be replaced by one of the same format, size and mip count \
-                 ({} {}×{}, {} levels; the new one is {} {}×{}, {} levels)",
-                t.name,
-                old.format.name(),
-                old.width,
-                old.height,
-                old.levels,
-                t.format.name(),
-                t.width,
-                t.height,
-                t.levels
-            )));
-        }
+        let Edit::Set(t) = e else { unreachable!("checked") };
+        let i = find_texture(dict, &t.name).expect("checked");
         let (_, data_ptr, rows) = crate::ytd::rdr2_rows(res, res.u64(list + i as u64 * 8)?)?;
         let mut from = 0;
         for (at, len) in rows {
@@ -482,6 +492,8 @@ mod tests {
         }
     }
 }
+
+mod rdr2;
 
 #[cfg(test)]
 mod edit_tests;

@@ -400,6 +400,19 @@ fn rdr2_row_layout(grids: &[[usize; 4]], slices: usize, block: usize, tail: Opti
     out
 }
 
+/// How RDR2 stores `tex`: the number of blocks (pixels for uncompressed
+/// formats) it reserves, and where each tightly packed row of `tex.data` goes
+/// in them. `None` for formats without a known block size.
+pub(crate) fn rdr2_storage(tex: &Texture) -> Option<(usize, Vec<Row>)> {
+    let slices = tex.depth.max(1) as usize;
+    let reserved = if tex.levels > 1 { slices.next_power_of_two() } else { slices };
+    let grids: Vec<[usize; 4]> = (0..tex.levels)
+        .map(|l| rdr2_level_grid(tex.format, tex.width, tex.height, tex.levels, l))
+        .collect::<Option<_>>()?;
+    let block = tex.format.block_or_pixel_bytes() as usize;
+    Some((blocks_per_slice(&grids) * reserved, rdr2_row_layout(&grids, slices, block, rdr2_tail(tex))))
+}
+
 /// An RDR2 texture's description (without pixel data), its data pointer,
 /// and where its tightly packed rows lie in the padded stored data: the
 /// offset from the data pointer and the length of each row, in order.
