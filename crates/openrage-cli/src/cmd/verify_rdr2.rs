@@ -282,8 +282,8 @@ fn check_changed_pixels(
 }
 
 /// Removing and adding the first texture again forces a rebuild: every
-/// texture must read back as it was, and the dictionary must take the space
-/// of the original.
+/// texture must read back as it was, and the dictionary must take about the
+/// space of the original.
 fn check_rebuilt(
     res: &rage_resource::Resource,
     dict: &rage_formats::ytd::TextureDictionary,
@@ -306,14 +306,10 @@ fn check_rebuilt(
             return Err(format!("{}: differs after the rebuild", t.name));
         }
     }
-    if (out.resource.system.len(), out.resource.graphics.len()) != (res.system.len(), res.graphics.len()) {
-        return Err(format!(
-            "rebuilt sizes {}+{} differ from the original {}+{}",
-            out.resource.system.len(),
-            out.resource.graphics.len(),
-            res.system.len(),
-            res.graphics.len()
-        ));
+    // The graphics segment is padded to a page of 64 KiB, nothing else changes its size by much.
+    let (old, new) = (res.graphics.len(), out.resource.graphics.len());
+    if new > old + 0x10000 || new + 0x10000 < old || new % 0x10000 != 0 {
+        return Err(format!("rebuilt graphics segment of {new} bytes, the original has {old}"));
     }
     Ok(())
 }

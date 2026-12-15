@@ -411,8 +411,8 @@ fn a_rebuilt_rdr2_dictionary_keeps_its_pages_info() {
     let r = edit_rdr2(&res, &dict, &[Edit::Set(picture("sky", 256, 256, Codec::Bc1, None))]).unwrap();
     let info = r.resource.u64(Resource::ROOT + 8).unwrap();
     assert_eq!(r.resource.u8(info + 8).unwrap(), 1);
-    let pages = if r.resource.graphics.len().is_multiple_of(0x10000) { 1 } else { 2 };
-    assert_eq!(r.resource.u8(info + 9).unwrap(), pages);
+    assert_eq!(r.resource.u8(info + 9).unwrap(), 1);
+    assert_eq!(r.resource.graphics.len() % 0x10000, 0);
     assert_eq!(parse_rdr2(&r.resource).unwrap().textures.len(), 1);
 }
 
