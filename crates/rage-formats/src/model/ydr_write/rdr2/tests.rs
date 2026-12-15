@@ -272,3 +272,78 @@ fn detail_levels_are_checked() {
     let err = err.to_string();
     assert!(err.contains("detail level 1"), "{err}");
 }
+
+/// The template with a second stream pair for blend weights (slot 16) and
+/// indices (slot 20), the vertices tied to bones 1, 2 and 3.
+fn skinned_template() -> Resource {
+    let mut t = template(0);
+    let s = &mut t.system;
+    for (slot, format) in [(SLOT_WEIGHTS, FORMAT_RGBA8), (SLOT_INDICES, FORMAT_RGBA8_UINT)] {
+        s[0x300 + SIZES_AT + slot] = 4;
+        s[0x300 + FORMATS_AT + slot] = format;
+    }
+    // Streams after the texture coordinates (offset 60 + 12 + ... = 96 + 24): weights, then indices.
+    put_u32(&mut s[0x300..], SLOT_WEIGHTS * 4, 120);
+    put_u32(&mut s[0x300..], SLOT_INDICES * 4, 132);
+    put_u32(&mut s[0x260..], 0x0C, 40);
+    for i in 0..3 {
+        s[0x500 + 120 + i * 4..0x500 + 124 + i * 4].copy_from_slice(&[255, 0, 0, 0]);
+        s[0x500 + 132 + i * 4..0x500 + 136 + i * 4].copy_from_slice(&[i as u8 + 1, 0, 0, 0]);
+    }
+    t
+}
+
+fn stream(res: &Resource, slot: usize, n: usize) -> Vec<[u8; 4]> {
+    let list = res.u64(SYS + 0x50).unwrap();
+    let model = res.u64(res.u64(list).unwrap()).unwrap();
+    let vb = res.u64(res.u64(res.u64(model + 8).unwrap()).unwrap() + 8).unwrap();
+    let data = res.u64(vb + 0x18).unwrap();
+    let at = res.u64(vb + 0x38).unwrap();
+    let offset = u64::from(res.u32(at + slot as u64 * 4).unwrap());
+    (0..n).map(|i| res.bytes(data + offset + i as u64 * 4, 4).unwrap().try_into().unwrap()).collect()
+}
+
+#[test]
+fn new_vertices_of_a_skinned_template_take_the_bones_of_their_nearest_template_vertex() {
+    let t = skinned_template();
+    let mut mesh = quad(0);
+    // The template's triangle is (0,0,0), (1,0,0), (0,1,0): put the quad's corners next to them.
+    mesh.positions = vec![[0.1, 0.0, 0.0], [0.9, 0.0, 0.0], [0.0, 0.9, 0.0], [0.0, 0.8, 0.1]];
+    let out = replace_meshes_rdr2(&t, &[mesh]).unwrap();
+    let bones: Vec<u8> = stream(&out, SLOT_INDICES, 4).iter().map(|b| b[0]).collect();
+    assert_eq!(bones, [1, 2, 3, 3]);
+    assert!(stream(&out, SLOT_WEIGHTS, 4).iter().all(|w| *w == [255, 0, 0, 0]));
+}
+
+#[test]
+fn a_meshs_own_blends_are_written() {
+    let t = skinned_template();
+    let mut mesh = quad(0);
+    mesh.blend = vec![crate::model::ydr_write::Blend { bones: [5, 6, 0, 0], weights: [0.25, 0.75, 0.0, 0.0] }; 4];
+    let out = replace_meshes_rdr2(&t, &[mesh]).unwrap();
+    assert_eq!(stream(&out, SLOT_INDICES, 4)[2], [5, 6, 0, 0]);
+    let w = stream(&out, SLOT_WEIGHTS, 4)[1];
+    assert_eq!(w.iter().map(|&b| u32::from(b)).sum::<u32>(), 255);
+    assert!(w[1] > w[0] && w[2] == 0);
+}
+
+#[test]
+fn weights_add_up_to_255() {
+    assert_eq!(pack_weights([0.0; 4]), [255, 0, 0, 0]);
+    for w in [[1.0, 1.0, 1.0, 0.0], [0.3, 0.3, 0.4, 0.0], [0.1, 0.2, 0.3, 0.4]] {
+        assert_eq!(pack_weights(w).iter().map(|&b| u32::from(b)).sum::<u32>(), 255, "{w:?}");
+    }
+}
+
+#[test]
+fn the_nearest_point_is_found_through_the_grid() {
+    let candidates: Vec<[f32; 3]> =
+        (0..200).map(|i| [(i % 7) as f32, (i / 7 % 5) as f32 * 2.0, (i / 35) as f32]).collect();
+    let points = [[0.2, 0.1, 0.0], [6.0, 8.0, 5.0], [3.4, 3.9, 2.2], [-4.0, 20.0, 9.0]];
+    let got = nearest_points(&candidates, &points);
+    for (p, g) in points.iter().zip(got) {
+        let d = |c: &[f32; 3]| dot(sub(*c, *p), sub(*c, *p));
+        let best = candidates.iter().map(d).fold(f32::MAX, f32::min);
+        assert_eq!(d(&candidates[g]), best);
+    }
+}
