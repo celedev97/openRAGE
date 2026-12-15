@@ -335,7 +335,7 @@ fn run() -> Result<()> {
         Command::ImportOpenformats { path, file, out, mods } => {
             cmd_import_openformats(&game_dir, &path, &file, out.as_deref(), mods, keys)
         }
-        Command::ReplaceModel { path, obj, out, mods, shader, lod, no_textures, drawable, collision } => {
+        Command::ReplaceModel { path, obj, out, mods, shader, lod, no_textures, drawable, collision, donor } => {
             let options = ReplaceOptions {
                 out: out.as_deref(),
                 mods,
@@ -344,6 +344,7 @@ fn run() -> Result<()> {
                 textures: !no_textures,
                 drawable: drawable.as_deref(),
                 collision: collision.as_deref(),
+                donor: donor.as_deref(),
             };
             cmd_replace_model(&game_dir, &path, &obj, options, keys)
         }

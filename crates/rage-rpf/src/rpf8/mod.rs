@@ -793,6 +793,24 @@ pub fn parse_resource_file(file: &[u8]) -> Option<rage_resource::Resource> {
     })
 }
 
+/// A resource saved as a file of its own (`RSC8` header, uncompressed pages)
+/// with the pages of `res`: `file`'s header, its page sizes replaced by those
+/// of `res` (which can be longer than the pages `file` has). `None` if `file`
+/// is no such resource or its pages are not 16-byte multiples.
+pub fn resource_file_with_pages(file: &[u8], res: &rage_resource::Resource) -> Option<Vec<u8>> {
+    let flags = resource_file_flags(file)?;
+    if !res.system.len().is_multiple_of(16) || !res.graphics.len().is_multiple_of(16) {
+        return None;
+    }
+    let virtual_flags = res.system.len() as u64 | (flags & 0xF);
+    let physical_flags = (res.graphics.len() as u64 | (flags >> 32 & 0xF)) << 32;
+    let mut out = file[..8].to_vec();
+    out.extend((virtual_flags | physical_flags).to_le_bytes());
+    out.extend(&res.system);
+    out.extend(&res.graphics);
+    Some(out)
+}
+
 /// Matches the NUL-separated paths of a name table to the entries.
 fn apply_names(entries: &mut [Entry], names: &[u8], platform: char) {
     for name in names.split(|&b| b == 0).filter(|n| !n.is_empty()) {
@@ -898,5 +916,31 @@ mod tests {
         let e = Entry::parse(&entry_bytes(0xABCD, 5, 3, 0x1230, 0x40, 2, 7));
         assert_eq!((e.offset, e.size_on_disk, e.compression, e.key_id), (0x1230, 0x40, Compression::Oodle, 3));
         assert_eq!(e.display_name('y'), "hash/0000ABCD.ytd");
+    }
+    fn resource_file(version: u32, system: &[u8], graphics: &[u8]) -> Vec<u8> {
+        let flags =
+            (system.len() as u64 | u64::from(version >> 4)) | (graphics.len() as u64 | u64::from(version & 0xF)) << 32;
+        let mut file = RSC8_MAGIC.to_le_bytes().to_vec();
+        file.extend(uncompressed_info(0x51).to_le_bytes());
+        file.extend(flags.to_le_bytes());
+        file.extend(system);
+        file.extend(graphics);
+        file
+    }
+
+    #[test]
+    fn a_resource_file_takes_pages_of_another_size() {
+        let file = resource_file(0xA2, &[1; 32], &[2; 16]);
+        let mut res = parse_resource_file(&file).unwrap();
+        assert_eq!((res.version, res.system.len(), res.graphics.len()), (0xA2, 32, 16));
+        res.system.extend([3; 48]);
+        let longer = resource_file_with_pages(&file, &res).unwrap();
+        assert_eq!(&longer[..8], &file[..8]);
+        let back = parse_resource_file(&longer).unwrap();
+        assert_eq!((back.version, back.system.len(), back.graphics.len()), (0xA2, 80, 16));
+        assert_eq!(back.system[32..], [3; 48]);
+        res.system.push(0);
+        assert!(resource_file_with_pages(&file, &res).is_none(), "pages are 16-byte multiples");
+        assert!(resource_file_with_pages(b"not a resource", &res).is_none());
     }
 }

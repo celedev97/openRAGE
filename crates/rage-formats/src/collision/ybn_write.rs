@@ -37,8 +37,11 @@ use rage_resource::{Resource, ResourceError};
 use crate::ybn::kind;
 
 mod geometry;
+mod rdr2;
 
-use geometry::{Built, build_geometry, sub};
+pub use rdr2::{bvh_bounds_rdr2, can_donate_rdr2, replace_collision_rdr2};
+
+use geometry::{Built, Node, build_geometry, sub};
 
 const SYS: u64 = 0x5000_0000;
 const GFX: u64 = 0x6000_0000;
@@ -261,6 +264,48 @@ fn put_bound_box(d: &mut [u8], at: usize, b: &Built) {
     put_f32(d, at + 0x14, (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt());
 }
 
+/// The centre the hierarchy's boxes are quantized around.
+fn bvh_centre(g: &Built) -> [f32; 3] {
+    std::array::from_fn(|k| (g.min[k] + g.max[k]) / 2.0)
+}
+
+/// A box corner quantized around the hierarchy's centre (`up`: rounded up).
+fn quantize_corner(g: &Built, v: [f32; 3], up: bool) -> [i16; 3] {
+    let (bc, bq) = (bvh_centre(g), g.bvh_quantum);
+    std::array::from_fn(|k| {
+        let x = (v[k] - bc[k]) / bq[k];
+        (if up { x.ceil() } else { x.floor() }).clamp(-32767.0, 32767.0) as i16
+    })
+}
+
+/// The box of a node as six quantized values: lower corner, then upper.
+fn box_bytes(g: &Built, n: &Node) -> Vec<u8> {
+    let (lo, hi) = (quantize_corner(g, n.min, false), quantize_corner(g, n.max, true));
+    lo.into_iter().chain(hi).flat_map(i16::to_le_bytes).collect()
+}
+
+/// The hierarchy's nodes, 16 bytes each.
+fn node_bytes(g: &Built) -> Vec<u8> {
+    let mut nodes = Vec::with_capacity(g.nodes.len() * 16);
+    for n in &g.nodes {
+        nodes.extend_from_slice(&box_bytes(g, n));
+        nodes.extend_from_slice(&(n.item as u16).to_le_bytes());
+        nodes.extend_from_slice(&(n.count as u16).to_le_bytes());
+    }
+    nodes
+}
+
+/// The subtree headers, 16 bytes each.
+fn subtree_bytes(g: &Built) -> Vec<u8> {
+    let mut trees = Vec::with_capacity(g.subtrees.len() * 16);
+    for &(start, end) in &g.subtrees {
+        trees.extend_from_slice(&box_bytes(g, &g.nodes[start]));
+        trees.extend_from_slice(&(start as u16).to_le_bytes());
+        trees.extend_from_slice(&(end as u16).to_le_bytes());
+    }
+    trees
+}
+
 fn write_bvh_bound(b: &mut Builder, g: &Built, mut bound: Vec<u8>, mut bvh: Vec<u8>, material: &[u8]) -> BlockId {
     let verts: Vec<u8> = g.vertices.iter().flat_map(|v| v.iter().flat_map(|x| x.to_le_bytes())).collect();
     let mut polys = Vec::with_capacity(g.polygons.len() * 16);
@@ -287,30 +332,9 @@ fn write_bvh_bound(b: &mut Builder, g: &Built, mut bound: Vec<u8>, mut bvh: Vec<
 
     // Hierarchy.
     let bq = g.bvh_quantum;
-    let bc: [f32; 3] = std::array::from_fn(|k| (g.min[k] + g.max[k]) / 2.0);
-    let quant = |v: [f32; 3], up: bool| -> [i16; 3] {
-        std::array::from_fn(|k| {
-            let x = (v[k] - bc[k]) / bq[k];
-            (if up { x.ceil() } else { x.floor() }).clamp(-32767.0, 32767.0) as i16
-        })
-    };
-    let mut nodes = Vec::with_capacity(g.nodes.len() * 16);
-    for n in &g.nodes {
-        for v in quant(n.min, false).into_iter().chain(quant(n.max, true)) {
-            nodes.extend_from_slice(&v.to_le_bytes());
-        }
-        nodes.extend_from_slice(&(n.item as u16).to_le_bytes());
-        nodes.extend_from_slice(&(n.count as u16).to_le_bytes());
-    }
-    let mut trees = Vec::with_capacity(g.subtrees.len() * 16);
-    for &(start, end) in &g.subtrees {
-        let n = g.nodes[start];
-        for v in quant(n.min, false).into_iter().chain(quant(n.max, true)) {
-            trees.extend_from_slice(&v.to_le_bytes());
-        }
-        trees.extend_from_slice(&(start as u16).to_le_bytes());
-        trees.extend_from_slice(&(end as u16).to_le_bytes());
-    }
+    let bc = bvh_centre(g);
+    let nodes = node_bytes(g);
+    let trees = subtree_bytes(g);
     put_vec3(&mut bvh, 0x20, g.min);
     put_vec3(&mut bvh, 0x30, g.max);
     put_vec3(&mut bvh, 0x40, bc);
@@ -367,6 +391,8 @@ struct BvhView<'a> {
     count: usize,
     centre: [f32; 3],
     quantum: [f32; 3],
+    /// A Red Dead Redemption 2 bound.
+    rdr2: bool,
 }
 
 /// A node: its quantized box, then its item (first polygon or subtree size) and count.
@@ -382,15 +408,18 @@ struct LeafTables {
 
 impl<'a> BvhView<'a> {
     /// The hierarchy of the bound at `at`, and the bound's polygon count.
-    fn open(res: &'a Resource, at: u64) -> Result<(Self, usize), ResourceError> {
+    fn open(res: &'a Resource, at: u64, rdr2: bool) -> Result<(Self, usize), ResourceError> {
         let bvh = res.u64(at + 0x130)?;
         let polys = res.u32(at + 0xD4)? as usize;
-        let nodes_at = res.u64(bvh)?;
-        let count = res.u32(bvh + 8)? as usize;
+        // Red Dead Redemption 2 keeps the box first, the nodes after the quantum.
+        let (nodes_ptr, count_at, centre_at, quantum_at) =
+            if rdr2 { (0x50, 0x58, 0x20, 0x40) } else { (0, 8, 0x40, 0x60) };
+        let nodes_at = res.u64(bvh + nodes_ptr)?;
+        let count = res.u32(bvh + count_at)? as usize;
         let f = |o: u64| -> [f32; 3] { [0, 4, 8].map(|k| f32::from_bits(res.u32(bvh + o + k).unwrap_or(0))) };
-        let (centre, quantum) = (f(0x40), f(0x60));
+        let (centre, quantum) = (f(centre_at), f(quantum_at));
         let raw = res.bytes(nodes_at, count * 16)?;
-        Ok((Self { res, at, bvh, raw, count, centre, quantum }, polys))
+        Ok((Self { res, at, bvh, raw, count, centre, quantum, rdr2 }, polys))
     }
 
     fn node(&self, i: usize) -> RawNode {
@@ -465,7 +494,7 @@ impl<'a> BvhView<'a> {
     /// Whether a vertex of triangle `p` lies outside the leaf box `(lo, hi)`.
     fn polygon_outside(&self, t: &LeafTables, p: usize, (lo, hi): ([f32; 3], [f32; 3])) -> Result<bool, ResourceError> {
         let b = self.res.bytes(t.polys_at + p as u64 * 16, 16)?;
-        if b[0] & 7 != 0 {
+        if b[if self.rdr2 { 3 } else { 0 }] & 7 != 0 {
             return Ok(false); // boxes and spheres reach out by a radius
         }
         for o in [4, 6, 8] {
@@ -529,10 +558,17 @@ impl<'a> BvhView<'a> {
 /// order, subtree sizes that add up, boxes around their polygons, and the
 /// subtree headers. Run on the game's own files too, to check this reading.
 pub fn check_bvh(res: &Resource, at: u64) -> Result<(), ResourceError> {
-    let (view, polys) = BvhView::open(res, at)?;
+    let (view, polys) = BvhView::open(res, at, false)?;
     view.check_structure(polys)?;
     view.check_leaf_boxes()?;
     view.check_subtree_headers()
+}
+
+/// [`check_bvh`] for a Red Dead Redemption 2 bound, which has no subtree headers.
+pub fn check_bvh_rdr2(res: &Resource, at: u64) -> Result<(), ResourceError> {
+    let (view, polys) = BvhView::open(res, at, true)?;
+    view.check_structure(polys)?;
+    view.check_leaf_boxes()
 }
 
 /// Every BVH bound below `at`, for [`check_bvh`].

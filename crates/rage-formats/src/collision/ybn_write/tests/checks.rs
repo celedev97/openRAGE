@@ -173,7 +173,8 @@ fn a_leaf_in_a_larger_subtree_is_found() {
 fn a_node_outside_its_parent_is_found() {
     let res = Resource { version: 0, system: Vec::new(), graphics: Vec::new() };
     let raw = raw_nodes(&[(3, 0), (0, 2), (2, 3)]);
-    let view = BvhView { res: &res, at: 0, bvh: 0, raw: &raw, count: 3, centre: [0.0; 3], quantum: [1.0; 3] };
+    let view =
+        BvhView { res: &res, at: 0, bvh: 0, raw: &raw, count: 3, centre: [0.0; 3], quantum: [1.0; 3], rdr2: false };
     let mut next = 0;
     assert_eq!(err_text(view.visit(3, 10, &mut next)), "node 3 lies outside its parent");
     assert_eq!(err_text(view.visit(2, 2, &mut next)), "node 2 lies outside its parent");
@@ -183,7 +184,8 @@ fn a_node_outside_its_parent_is_found() {
 fn visiting_gives_the_size_of_the_left_subtree() {
     let res = Resource { version: 0, system: Vec::new(), graphics: Vec::new() };
     let raw = raw_nodes(&[(5, 0), (3, 0), (0, 1), (1, 1), (0, 1)]);
-    let view = BvhView { res: &res, at: 0, bvh: 0, raw: &raw, count: 5, centre: [0.0; 3], quantum: [1.0; 3] };
+    let view =
+        BvhView { res: &res, at: 0, bvh: 0, raw: &raw, count: 5, centre: [0.0; 3], quantum: [1.0; 3], rdr2: false };
     let mut next = 0;
     assert_eq!(view.visit(0, 5, &mut next).unwrap(), Some(3), "the left child is an inner node of three");
     assert_eq!(view.visit(1, 4, &mut next).unwrap(), Some(1), "the left child is a leaf");

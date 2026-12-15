@@ -257,9 +257,12 @@ fn scan_models(rpf: &Rpf8, e: &rage_rpf::rpf8::Entry, at: &At, t: &mut Tally) {
     }
 }
 /// Reads a collision file (.ybn); with --list, each file gets a line with its bounds and triangles.
-fn scan_collisions(rpf: &Rpf8, e: &rage_rpf::rpf8::Entry, at: &At, t: &mut Tally, list: bool) {
+fn scan_collisions(rpf: &Rpf8, e: &rage_rpf::rpf8::Entry, at: &At, t: &mut Tally, (list, rebuild): (bool, bool)) {
     if !(e.ext_id == 6 && e.is_resource) {
         return;
+    }
+    if rebuild {
+        return scan_collision_rewrite(rpf, e, at, t);
     }
     let read = || {
         let res = rpf.read_resource(e).map_err(|err| err.to_string())?;
@@ -281,6 +284,22 @@ fn scan_collisions(rpf: &Rpf8, e: &rage_rpf::rpf8::Entry, at: &At, t: &mut Tally
                     d.meshes.len()
                 ));
             }
+        }
+        Err(err) => t.fail(at, err),
+    }
+}
+/// Checks a collision file's hierarchies, and writes it anew from its own triangles.
+fn scan_collision_rewrite(rpf: &Rpf8, e: &rage_rpf::rpf8::Entry, at: &At, t: &mut Tally) {
+    use super::rdr2_collision::{Rewrite, rewrite_check};
+    let read = || rpf.read_resource(e).map_err(|err| err.to_string()).and_then(|res| rewrite_check(&res));
+    match read() {
+        Ok(Rewrite::Same) => {
+            t.textures += 1;
+            t.identical += 1;
+        }
+        Ok(Rewrite::Skipped) => {
+            t.textures += 1;
+            t.unreadable += 1;
         }
         Err(err) => t.fail(at, err),
     }
@@ -320,7 +339,7 @@ fn check_entry(rpf: &Rpf8, e: &rage_rpf::rpf8::Entry, checks: Checks, list: bool
     if checks.anims {
         scan_anims(rpf, e, at, t);
     } else if checks.collisions {
-        scan_collisions(rpf, e, at, t, list);
+        scan_collisions(rpf, e, at, t, (list, checks.rebuild));
     } else if checks.audio {
         scan_audio(rpf, e, at, t);
     } else if checks.meta {
@@ -475,7 +494,12 @@ fn print_check_summary(t: &Totals, checks: Checks) {
     if checks.audio {
         outln!("\n{textures} sounds decoded ({:.1} hours)", triangles as f64 / 3600.0);
     }
-    if checks.collisions {
+    if checks.collisions && checks.rebuild {
+        outln!(
+            "\n{textures} collision files checked: {identical} written anew from their own triangles and read back \
+             the same, {unreadable} skipped (no triangle mesh, primitives, or too many triangles or vertices)"
+        );
+    } else if checks.collisions {
         outln!("\n{textures} collision files read ({triangles} triangles, {parts} bounds, {cloths} primitives)");
     }
     if checks.anims {

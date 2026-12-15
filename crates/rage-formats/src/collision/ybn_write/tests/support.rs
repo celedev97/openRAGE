@@ -137,6 +137,15 @@ pub(super) fn raw_nodes(nodes: &[(u16, u16)]) -> Vec<u8> {
 pub(super) fn structure(nodes: &[(u16, u16)], polys: usize) -> Result<(), ResourceError> {
     let res = Resource { version: 0, system: Vec::new(), graphics: Vec::new() };
     let raw = raw_nodes(nodes);
-    let view = BvhView { res: &res, at: 0, bvh: 0, raw: &raw, count: nodes.len(), centre: [0.0; 3], quantum: [1.0; 3] };
+    let view = BvhView {
+        res: &res,
+        at: 0,
+        bvh: 0,
+        raw: &raw,
+        count: nodes.len(),
+        centre: [0.0; 3],
+        quantum: [1.0; 3],
+        rdr2: false,
+    };
     view.check_structure(polys)
 }
