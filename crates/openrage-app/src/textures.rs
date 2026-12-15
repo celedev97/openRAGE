@@ -20,10 +20,15 @@ pub fn edit_textures(
     vpath: &str,
     edits: &[Edit],
 ) -> Result<(EditResult, PathBuf)> {
-    let (node, _) = rage_mods::resolve(game_dir, vpath, keys.clone())?;
-    let result = edit_node(node, vpath, edits)?;
+    let result = edited_file(game_dir, keys.clone(), vpath, edits)?;
     let applied = apply_at(game_dir, keys, vpath, Op::Set(result.file.clone()), &describe(vpath, edits))?;
     Ok((result, applied.path))
+}
+
+/// The dictionary at `vpath` with `edits` applied, as a resource file; nothing is written.
+pub fn edited_file(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
+    let (node, _) = rage_mods::resolve(game_dir, vpath, keys)?;
+    edit_node(node, vpath, edits)
 }
 
 fn edit_node(node: Node, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
@@ -184,6 +189,77 @@ fn describe(vpath: &str, edits: &[Edit]) -> String {
 pub fn texture_from_dds(name: &str, path: &Path) -> Result<rage_formats::texture::Texture> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     rage_formats::dds::from_dds(name, &bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+/// How a picture becomes a texture ([`texture_from_file`]); what is not set
+/// follows the texture it replaces, or the picture itself.
+#[derive(Debug, Clone, Default)]
+pub struct ImportOptions {
+    /// The storage format; by default the one of the texture being replaced
+    /// (BC1 or BC3 for a new texture, by its transparency).
+    pub codec: Option<rage_formats::texture::encode::Codec>,
+    /// The size to resize to; by default the picture's own.
+    pub size: Option<ImportSize>,
+    /// Mip levels; by default the whole chain.
+    pub levels: Option<u32>,
+    /// Colour (sRGB) or data texture; by default as the texture being replaced (new ones: data).
+    pub srgb: Option<bool>,
+}
+
+/// The size a picture is resized to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportSize {
+    Pixels(u32, u32),
+    /// The size of the texture being replaced.
+    Same,
+}
+
+impl ImportSize {
+    /// `256x128`, or `same` for the size of the texture being replaced.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.eq_ignore_ascii_case("same") {
+            return Some(Self::Same);
+        }
+        let (w, h) = text.split_once(['x', 'X'])?;
+        Some(Self::Pixels(w.trim().parse().ok()?, h.trim().parse().ok()?))
+    }
+}
+
+/// A texture for the dictionary under `name` from a picture file (PNG, JPEG,
+/// TGA, BMP, GIF, WebP) or a DDS file (taken as it is, `options` do not
+/// apply). `existing` is the texture of that name the dictionary has, if any.
+pub fn texture_from_file(
+    name: &str,
+    path: &Path,
+    options: &ImportOptions,
+    existing: Option<&rage_formats::texture::Texture>,
+) -> Result<rage_formats::texture::Texture> {
+    use rage_formats::texture::encode::{Codec, EncodeOptions, texture_from_pixels};
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")) {
+        return texture_from_dds(name, path);
+    }
+    let picture = image::open(path).with_context(|| format!("reading {}", path.display()))?.to_rgba8();
+    let size = match options.size {
+        None => None,
+        Some(ImportSize::Pixels(w, h)) => Some((w, h)),
+        Some(ImportSize::Same) => Some(
+            existing.map(|t| (t.width, t.height)).context("--size same: the dictionary has no texture of that name")?,
+        ),
+    };
+    let codec = options.codec.or_else(|| existing.and_then(|t| Codec::for_format(t.format))).unwrap_or(Codec::Auto);
+    let encode = EncodeOptions {
+        codec,
+        srgb: options.srgb.unwrap_or_else(|| existing.is_some_and(|t| t.format.is_srgb())),
+        size,
+        levels: options.levels,
+        usage: 0,
+    };
+    let mut texture = texture_from_pixels(name, picture.width(), picture.height(), picture.as_raw(), &encode)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    if let Some(old) = existing {
+        texture.usage = old.usage;
+    }
+    Ok(texture)
 }
 
 /// Whether a model edit failed only because the model's pages have no room.

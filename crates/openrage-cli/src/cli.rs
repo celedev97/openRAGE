@@ -479,13 +479,35 @@ pub(crate) enum Command {
         /// Export PNG images instead of DDS (top mip level only).
         #[arg(long)]
         png: bool,
-        /// Replace or add a texture from a DDS file: `name=file.dds` (repeatable).
-        /// The changed dictionary is written into the mods folder, like OpenIV.
-        #[arg(long = "set", value_name = "NAME=DDS")]
+        /// Replace or add a texture from a picture (PNG, JPEG, TGA, BMP, WebP) or a DDS file: `name=file` (repeatable).
+        /// A picture is resized (--size), given mip levels and compressed (--format); a DDS file is used as it is.
+        /// The changed dictionary is written into the mods folder, like OpenIV, unless --save is given.
+        #[arg(long = "set", value_name = "NAME=FILE")]
         sets: Vec<String>,
         /// Remove a texture (repeatable); also written into the mods folder.
         #[arg(long = "remove", value_name = "NAME")]
         removes: Vec<String>,
+        /// Write the changed dictionary to this file (a resource file, e.g. for a stream folder) and leave the game
+        /// and its mods folder alone.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// How pictures are stored: auto (BC1, or BC3 with transparency), bc1, bc3 (dxt5), bc4, bc5, bc7 or rgba.
+        /// Default: the format of the texture being replaced, else auto.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Resize pictures to WIDTHxHEIGHT, or `same` for the size of the texture being replaced.
+        /// Default: the picture's own size.
+        #[arg(long, value_name = "WxH")]
+        size: Option<String>,
+        /// Mip levels of pictures. Default: all, down to 4 pixels.
+        #[arg(long, value_name = "N")]
+        mips: Option<u32>,
+        /// Store pictures as colour (sRGB) textures; default: as the texture being replaced.
+        #[arg(long, conflicts_with = "linear")]
+        srgb: bool,
+        /// Store pictures as data (linear) textures, e.g. normal maps.
+        #[arg(long)]
+        linear: bool,
     },
     /// Build or update the search index (only changed archives are re-read).
     Index,
