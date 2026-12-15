@@ -33,6 +33,11 @@
 //!   in slot order, without padding (stream `s` starts at `offset[s]`, vertex
 //!   `i` of it at `offset[s] + i × size[s]`).
 //!
+//! The pages info holds the number of system and graphics pages (bytes `0x08`
+//! and `0x09`). Measured on 150 game drawables, a segment of `n` bytes has no
+//! page when empty, one page when `n` is at most 0x10000 or a multiple of it,
+//! and two otherwise; the counts are set for the new size of the segments.
+//!
 //! Slots a mesh has no data for (blend weights and indices, the second
 //! colour, a third set of texture coordinates) repeat the first vertex of
 //! the template geometry.
@@ -475,6 +480,27 @@ fn write_geometries(
     Ok(written)
 }
 
+/// The page count the game's drawables have for a segment of `len` bytes.
+fn page_count(len: usize) -> u8 {
+    match len {
+        0 => 0,
+        1..=0x10000 => 1,
+        _ if len.is_multiple_of(0x10000) => 1,
+        _ => 2,
+    }
+}
+
+/// Sets the page counts in the drawable's pages info (if it has one) for the
+/// size of its segments.
+fn set_page_counts(system: &mut [u8], graphics_len: usize) {
+    let info = u64::from_le_bytes(system[8..16].try_into().unwrap_or_default());
+    let at = info.wrapping_sub(SYS) as usize;
+    if info >= SYS && at + 16 <= system.len() {
+        system[at + 8] = page_count(system.len());
+        system[at + 9] = page_count(graphics_len);
+    }
+}
+
 /// A drawable with `meshes` as its geometry, built on `template` (a Red Dead
 /// Redemption 2 `.ydr`, read with [`Resource`]). Every mesh uses one of the
 /// template's shaders ([`usable_shaders_rdr2`]) and takes its vertex layout;
@@ -492,6 +518,7 @@ pub fn replace_meshes_rdr2(template: &Resource, meshes: &[NewMesh]) -> Result<Re
     set_root(&mut out.system, list, meshes);
     let mut system = out.system;
     system.resize(system.len().next_multiple_of(16), 0);
+    set_page_counts(&mut system, template.graphics.len());
     Ok(Resource { version: template.version, system, graphics: template.graphics.clone() })
 }
 
