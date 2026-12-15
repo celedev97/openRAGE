@@ -6,9 +6,9 @@
 //! as the template for new ones), the list of texture pointers, the sorted
 //! name hashes, the pages-info block and the names; in the graphics segment
 //! the pixel data of every texture in the padded layout of
-//! [`rdr2_storage`](crate::ytd::rdr2_storage), each aligned to 4 KiB (512
-//! bytes for the small ones), padded to a multiple of 64 KiB and declared as a
-//! single page, so that no pixel data crosses a page boundary. The sizes of
+//! [`rdr2_storage`](crate::ytd::rdr2_storage), largest first, each at its
+//! natural alignment (512 bytes to 4 KiB), padded to a multiple of 64 KiB and
+//! declared as a single page, so that no pixel data crosses a page boundary. The sizes of
 //! both segments are what the archive stores as the resource's flags.
 
 use rage_resource::{Resource, ResourceError};
@@ -39,21 +39,31 @@ pub(super) fn build(dict: &TextureDictionary, merged: Merged) -> Result<Resource
     let hashes_at = system.alloc(count * 4);
     let has_pages_info = u64::from_le_bytes(dict.root[8..16].try_into().expect("8 bytes")) != 0;
 
-    // Pixel data first: the size of the graphics segment says how many pages it has.
-    let mut data_at = Vec::new();
-    for (tex, _) in &list {
-        let (blocks, rows) =
-            rdr2_storage(tex).ok_or_else(|| bad(format!("{}: unsupported format {}", tex.name, tex.format.name())))?;
-        let size = blocks * tex.format.block_or_pixel_bytes() as usize;
-        let at = graphics.alloc_aligned(size, if size < 0x1000 { 0x200 } else { 0x1000 });
+    // Pixel data first, the largest first, each at its natural alignment (4 KiB at most, 512 bytes at least).
+    let mut data_at = vec![(0, 0); count];
+    let mut order: Vec<usize> = (0..count).collect();
+    let sizes: Vec<(usize, Vec<_>)> = list
+        .iter()
+        .map(|(tex, _)| {
+            let (blocks, rows) = rdr2_storage(tex)
+                .ok_or_else(|| bad(format!("{}: unsupported format {}", tex.name, tex.format.name())))?;
+            Ok((blocks, rows))
+        })
+        .collect::<Result<_, ResourceError>>()?;
+    let size_of = |i: usize| sizes[i].0 * list[i].0.format.block_or_pixel_bytes() as usize;
+    order.sort_by_key(|&i| std::cmp::Reverse(size_of(i)));
+    for i in order {
+        let tex = &list[i].0;
+        let size = size_of(i);
+        let at = graphics.alloc_aligned(size, size.isolate_lowest_one().clamp(0x200, 0x1000));
         let mut from = 0;
-        for (row_at, len) in rows {
+        for &(row_at, len) in &sizes[i].1 {
             let src =
                 tex.data.get(from..from + len).ok_or_else(|| bad(format!("{}: pixel data too short", tex.name)))?;
             graphics.bytes[at + row_at..at + row_at + len].copy_from_slice(src);
             from += len;
         }
-        data_at.push((at, blocks));
+        data_at[i] = (at, sizes[i].0);
     }
     graphics.finish_to(PAGE);
     let pages_at = has_pages_info.then(|| system.alloc(16 + 8 * 2));

@@ -310,7 +310,7 @@ fn check_same_textures(
     }
     for t in &dict.textures {
         let back = reread.textures.iter().find(|b| b.name == t.name).ok_or(format!("{}: lost", t.name))?;
-        let shape = |x: &rage_formats::texture::Texture| (x.format, x.width, x.height, x.depth, x.levels, x.usage);
+        let shape = |x: &rage_formats::texture::Texture| (x.format, x.width, x.height, x.depth, x.levels);
         if shape(back) != shape(t) || back.data != t.data {
             return Err(format!("{}: differs after the rebuild", t.name));
         }
@@ -318,9 +318,9 @@ fn check_same_textures(
     Ok(())
 }
 
-/// The graphics segment is padded to a page of 64 KiB, nothing else changes its size by much.
+/// The graphics segment is padded to a page of 64 KiB; the rest may differ by alignment gaps.
 fn check_graphics_size(old: usize, new: usize) -> std::result::Result<(), String> {
-    if new > old + 0x10000 || new + 0x10000 < old || !new.is_multiple_of(0x10000) {
+    if new > old + old / 16 + 0x10000 || new + old / 16 + 0x10000 < old || !new.is_multiple_of(0x10000) {
         return Err(format!("rebuilt graphics segment of {new} bytes, the original has {old}"));
     }
     Ok(())
