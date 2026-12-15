@@ -464,7 +464,7 @@ fn list_rpf8_file(
     i: usize,
     origin: Origin,
 ) -> Result<(Listing, Option<String>), RpfError> {
-    if is_texture_dict(&rpf.entry_name(i)) {
+    if is_texture_dict(&rpf.entry_name(i)) && !rpf.entry_name(i).to_ascii_lowercase().ends_with(".ypt") {
         return Ok((list_rpf8_textures(vpath, rpf, i, origin)?, None));
     }
     if !is_audio(&rpf.entry_name(i)) {
