@@ -224,3 +224,51 @@ fn the_pages_info_gets_the_new_page_counts() {
     let none = replace_meshes_rdr2(&template(0), &[quad(0)]).unwrap();
     assert_eq!(none.u64(SYS + 0x08).unwrap(), 0);
 }
+
+/// The vertex count of the first model of the level `k` of `res`.
+fn level_vertices(res: &Resource, k: u64) -> Option<u32> {
+    let list = res.u64(SYS + 0x50 + k * 8).unwrap();
+    if list == 0 {
+        return None;
+    }
+    let model = res.u64(res.u64(list).unwrap()).unwrap();
+    let geometry = res.u64(res.u64(model + 0x08).unwrap()).unwrap();
+    Some(res.u32(res.u64(geometry + 0x08).unwrap() + 0x08).unwrap())
+}
+
+#[test]
+fn several_detail_levels_get_their_own_model_lists() {
+    let mut low = quad(0);
+    low.indices = vec![0, 1, 2];
+    low.positions.truncate(3);
+    low.uvs.truncate(3);
+    low.normals.truncate(3);
+    low.colors.truncate(3);
+    let (high, mid) = (quad(0), quad(0));
+    let mut t = template(0);
+    put_u32(&mut t.system, 0x80, 0xFF01);
+    let out = replace_lods_rdr2(&t, &[&[high], &[mid], &[low]]).unwrap();
+    assert_eq!(level_vertices(&out, 0), Some(4));
+    assert_eq!(level_vertices(&out, 1), Some(4));
+    assert_eq!(level_vertices(&out, 2), Some(3));
+    assert_eq!(level_vertices(&out, 3), None);
+    let distance = |k: u64| f32::from_bits(out.u32(SYS + 0x70 + k * 4).unwrap());
+    assert_eq!([distance(0), distance(1), distance(2), distance(3)], [50.0, 100.0, NO_LOD_DISTANCE, NO_LOD_DISTANCE]);
+    let masks: Vec<u32> = (0..4).map(|k| out.u32(SYS + 0x80 + k * 4).unwrap()).collect();
+    assert_eq!(masks, [0xFF01, 0xFF01, 0xFF01, 0]);
+    // The drawable reads back as its first level.
+    assert_eq!(parse_ydr_rdr2(&out).unwrap().meshes[0].positions.len(), 4);
+}
+
+#[test]
+fn detail_levels_are_checked() {
+    let t = template(0);
+    let none: &[NewMesh] = &[];
+    assert!(replace_lods_rdr2(&t, &[]).is_err());
+    let five = [quad(0), quad(0), quad(0), quad(0), quad(0)];
+    let lods: Vec<&[NewMesh]> = five.iter().map(std::slice::from_ref).collect();
+    assert!(replace_lods_rdr2(&t, &lods).is_err());
+    let Err(err) = replace_lods_rdr2(&t, &[&[quad(0)], none]) else { panic!("an empty level is refused") };
+    let err = err.to_string();
+    assert!(err.contains("detail level 1"), "{err}");
+}

@@ -51,8 +51,11 @@ fn check_options(vpath: &str, o: &ReplaceOptions) -> Result<()> {
     if !vpath.to_ascii_lowercase().ends_with(".ydr") {
         bail!("{vpath}: only drawables (.ydr) can be replaced for Red Dead Redemption 2");
     }
-    if !o.lods.is_empty() || o.collision.is_some() || o.drawable.is_some() {
-        bail!("--lod, --collision and --drawable are not available for Red Dead Redemption 2 drawables yet");
+    if o.lods.len() > 3 {
+        bail!("at most three further detail levels (--lod)");
+    }
+    if o.collision.is_some() || o.drawable.is_some() {
+        bail!("--collision and --drawable are not available for Red Dead Redemption 2 drawables yet");
     }
     if o.mods {
         bail!(
@@ -82,22 +85,32 @@ fn read_obj(obj: &Path) -> Result<Vec<openrage_app::obj::ObjMesh>> {
     openrage_app::obj::read(&text).with_context(|| format!("reading {}", obj.display()))
 }
 
-pub(crate) fn replace_rdr2_drawable(node: Node, vpath: &str, obj: &Path, o: &ReplaceOptions) -> Result<()> {
-    check_options(vpath, o)?;
-    let Some(out) = o.out else { bail!("--out is needed") };
-    let (file, template) = read_template(node, vpath)?;
-    let usable = rage_formats::ydr_write::usable_shaders_rdr2(&template)?;
-    let meshes = meshes_of(&read_obj(obj)?, &usable, o.shader);
+/// The meshes of one detail level, listed with their materials.
+fn level_meshes(obj: &Path, usable: &[u16], o: &ReplaceOptions) -> Result<Vec<rage_formats::ydr_write::NewMesh>> {
+    let meshes = meshes_of(&read_obj(obj)?, usable, o.shader);
     for (material, mesh) in &meshes {
         outln!(
-            "material {material:<24} → shader {} ({} vertices, {} triangles)",
+            "{} material {material:<24} → shader {} ({} vertices, {} triangles)",
+            obj.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
             mesh.shader,
             mesh.positions.len(),
             mesh.indices.len() / 3
         );
     }
-    let new: Vec<_> = meshes.into_iter().map(|(_, m)| m).collect();
-    let bytes = build_file(&file, &rage_formats::ydr_write::replace_meshes_rdr2(&template, &new)?)?;
+    Ok(meshes.into_iter().map(|(_, m)| m).collect())
+}
+
+pub(crate) fn replace_rdr2_drawable(node: Node, vpath: &str, obj: &Path, o: &ReplaceOptions) -> Result<()> {
+    check_options(vpath, o)?;
+    let Some(out) = o.out else { bail!("--out is needed") };
+    let (file, template) = read_template(node, vpath)?;
+    let usable = rage_formats::ydr_write::usable_shaders_rdr2(&template)?;
+    let mut levels = Vec::new();
+    for f in std::iter::once(obj).chain(o.lods.iter().map(PathBuf::as_path)) {
+        levels.push(level_meshes(f, &usable, o)?);
+    }
+    let levels: Vec<&[_]> = levels.iter().map(Vec::as_slice).collect();
+    let bytes = build_file(&file, &rage_formats::ydr_write::replace_lods_rdr2(&template, &levels)?)?;
     fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
     outln!("Saved {} ({})", out.display(), human(bytes.len() as u64));
     Ok(())

@@ -12,7 +12,9 @@
 //! * drawable: `0x08` pages info, `0x10` shader group, `0x18` skeleton,
 //!   `0x20` bounding sphere (centre, radius), `0x30`/`0x40` bounding box,
 //!   `0x50..0x70` the model lists of the four detail levels, `0x70` their
-//!   distances (10000.0 for a level that is not there);
+//!   distances (the distance at which a level gives way to the next one,
+//!   10000.0 for the last and for a level that is not there) and `0x80` their
+//!   render masks (u32 each, 0 for a level that is not there);
 //! * model list (0x10): pointer to the model pointers, count and capacity
 //!   (u16 each) at `0x08`;
 //! * model (0x40): `0x08` geometry pointers, `0x10` count and capacity (u16),
@@ -220,6 +222,17 @@ fn check_meshes(meshes: &[NewMesh], usable: &[u16]) -> Result<(), ResourceError>
     }
     for (i, m) in meshes.iter().enumerate() {
         check_mesh(i, m, usable)?;
+    }
+    Ok(())
+}
+
+fn check_levels(lods: &[&[NewMesh]], usable: &[u16]) -> Result<(), ResourceError> {
+    if lods.is_empty() || lods.len() > 4 {
+        return Err(bad(format!("{} detail levels; one to four are possible", lods.len())));
+    }
+    for (k, meshes) in lods.iter().enumerate() {
+        let level = |e: ResourceError| bad(format!("detail level {k}: {e}"));
+        check_meshes(meshes, usable).map_err(level)?;
     }
     Ok(())
 }
@@ -437,8 +450,49 @@ fn write_model(
     Ok(out.add(&list))
 }
 
-/// Points the drawable at the new model list and sets its bounds.
-fn set_root(system: &mut [u8], list: u64, meshes: &[NewMesh]) {
+/// What the template's detail levels have: switch distance and render mask.
+struct Levels {
+    distances: [f32; 4],
+    masks: [u32; 4],
+    /// How many levels the template has.
+    count: usize,
+}
+
+impl Levels {
+    fn read(template: &Resource) -> Result<Levels, ResourceError> {
+        let mut levels = Levels { distances: [NO_LOD_DISTANCE; 4], masks: [0; 4], count: 0 };
+        for k in 0..4u64 {
+            if template.u64(SYS + 0x50 + k * 8)? != 0 {
+                levels.count = k as usize + 1;
+            }
+            levels.distances[k as usize] = f32::from_bits(template.u32(SYS + 0x70 + k * 4)?);
+            levels.masks[k as usize] = template.u32(SYS + 0x80 + k * 4)?;
+        }
+        Ok(levels)
+    }
+
+    /// The distance at which level `k` of `count` gives way to the next one:
+    /// the template's where it has a next level, 50 m doubling per level
+    /// otherwise; none for the last level.
+    fn distance(&self, k: usize, count: usize) -> f32 {
+        if k + 1 >= count {
+            NO_LOD_DISTANCE
+        } else if k + 1 < self.count && self.distances[k] > 0.0 && self.distances[k] < NO_LOD_DISTANCE {
+            self.distances[k]
+        } else {
+            50.0 * (1 << k) as f32
+        }
+    }
+
+    /// The render mask of level `k`: the template's, or the first level's.
+    fn mask(&self, k: usize) -> u32 {
+        if k < self.count { self.masks[k] } else { self.masks[0] }
+    }
+}
+
+/// Points the drawable at the new model lists (one per detail level) and sets
+/// its bounds from the most detailed level.
+fn set_root(system: &mut [u8], lists: &[u64], meshes: &[NewMesh], levels: &Levels) {
     let all = bounds(meshes.iter().flat_map(|m| &m.positions));
     let centre = [(all.0[0] + all.1[0]) / 2.0, (all.0[1] + all.1[1]) / 2.0, (all.0[2] + all.1[2]) / 2.0];
     let radius = meshes
@@ -452,13 +506,15 @@ fn set_root(system: &mut [u8], list: u64, meshes: &[NewMesh]) {
         put_f32(system, 0x40 + k * 4, all.1[k]);
     }
     put_f32(system, 0x2C, radius);
-    put_u64(system, 0x50, list);
-    system[0x58..0x70].fill(0);
+    system[0x50..0x70].fill(0);
     for lod in 0..4 {
-        put_f32(system, 0x70 + lod * 4, NO_LOD_DISTANCE);
+        let present = lod < lists.len();
+        if let Some(list) = lists.get(lod) {
+            put_u64(system, 0x50 + lod * 8, *list);
+        }
+        put_f32(system, 0x70 + lod * 4, if present { levels.distance(lod, lists.len()) } else { NO_LOD_DISTANCE });
+        put_u32(system, 0x80 + lod * 4, if present { levels.mask(lod) } else { 0 });
     }
-    // The flags of the levels that are not there.
-    system[0x84..0x90].fill(0);
 }
 
 /// The template geometry that uses `shader`.
@@ -508,14 +564,25 @@ fn set_page_counts(system: &mut [u8], graphics_len: usize) {
 /// mesh has no data for repeat the template's first vertex (a skinned
 /// template binds every vertex the way its first one is).
 pub fn replace_meshes_rdr2(template: &Resource, meshes: &[NewMesh]) -> Result<Resource, ResourceError> {
+    replace_lods_rdr2(template, &[meshes])
+}
+
+/// Like [`replace_meshes_rdr2`] with one to four detail levels: `lods[0]` is
+/// shown close up, the following ones further away. The drawable's bounds
+/// are those of the first level.
+pub fn replace_lods_rdr2(template: &Resource, lods: &[&[NewMesh]]) -> Result<Resource, ResourceError> {
     let usable = usable_shaders_rdr2(template)?;
     let geometries = template_geometries(template)?;
-    check_meshes(meshes, &usable)?;
+    check_levels(lods, &usable)?;
+    let levels = Levels::read(template)?;
     let mut out = Appender { system: template.system.clone() };
-    let written = write_geometries(&mut out, template, &geometries, meshes)?;
-    let first = source_for(&geometries, meshes[0].shader)?;
-    let list = write_model(&mut out, template, first.model, meshes, &written)?;
-    set_root(&mut out.system, list, meshes);
+    let mut lists = Vec::new();
+    for meshes in lods {
+        let written = write_geometries(&mut out, template, &geometries, meshes)?;
+        let first = source_for(&geometries, meshes[0].shader)?;
+        lists.push(write_model(&mut out, template, first.model, meshes, &written)?);
+    }
+    set_root(&mut out.system, &lists, lods[0], &levels);
     let mut system = out.system;
     system.resize(system.len().next_multiple_of(16), 0);
     set_page_counts(&mut system, template.graphics.len());
