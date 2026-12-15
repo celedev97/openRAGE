@@ -17,6 +17,7 @@ mod verify;
 mod verify_gta4;
 mod verify_rdr2;
 mod view;
+mod ypt;
 
 pub(crate) use archive::*;
 pub(crate) use asi::*;
@@ -35,3 +36,4 @@ pub(crate) use verify::*;
 pub(crate) use verify_gta4::*;
 pub(crate) use verify_rdr2::*;
 pub(crate) use view::*;
+pub(crate) use ypt::*;

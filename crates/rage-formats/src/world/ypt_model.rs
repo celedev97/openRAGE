@@ -432,7 +432,7 @@ pub fn parse(res: &Resource) -> Result<ParticleModel, ResourceError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const BASE: u64 = 0x5000_0000;
@@ -476,7 +476,7 @@ mod tests {
     }
 
     /// One effect with one event: emitter `emit` (spawn rate 12) and particle `part` (colour with two keys).
-    fn sample() -> Resource {
+    pub(crate) fn sample() -> Resource {
         let mut m = Mem(vec![0; 0x2000]);
         m.put(0x1F00, b"asset\0fx\0emit\0part\0");
         m.ptr(0x10, 0x1F00);

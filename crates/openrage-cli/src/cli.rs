@@ -535,6 +535,10 @@ pub(crate) enum Command {
     /// they are written where asked.
     #[command(subcommand)]
     Archive(ArchiveCommand),
+    /// Red Dead Redemption 2 particle files (.ypt): show them, export their values as text and apply edits
+    /// (values, names, copies of effects) to a loose file. Needs no game folder.
+    #[command(subcommand)]
+    Ypt(YptCommand),
     /// GTA V DLC packs of your own: `dlc.rpf` with setup2.xml and content.xml,
     /// added to dlclist.xml so the game loads it.
     #[command(subcommand)]
@@ -835,4 +839,30 @@ pub(crate) struct PackageArgs {
     /// A PNG shown with the package.
     #[arg(long, value_name = "PNG")]
     pub(crate) icon: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum YptCommand {
+    /// Effects, events and the rules they use.
+    Show { file: PathBuf },
+    /// Every keyframe list as an editable `set` line (see `apply`).
+    Export { file: PathBuf },
+    /// Apply edits and write a new file next to the original (the original is never touched). Lines are:
+    /// `set emitter|particle RULE class:m_propKFP[#N]=VALUES` (`1,0,0,1`, a curve `0:..;1:..`, or `*=` to multiply),
+    /// `rename OLD NEW` (no longer than OLD; dictionaries stay sorted) and `asset NEW`.
+    Apply {
+        file: PathBuf,
+        /// The file to write.
+        #[arg(long)]
+        out: PathBuf,
+        /// A text file with one line per edit (`#` starts a comment).
+        #[arg(long)]
+        script: Option<PathBuf>,
+        /// One edit line; can be repeated.
+        #[arg(long)]
+        op: Vec<String>,
+        /// Write the pages uncompressed instead of in Oodle "stored" blocks.
+        #[arg(long)]
+        no_oodle: bool,
+    },
 }
