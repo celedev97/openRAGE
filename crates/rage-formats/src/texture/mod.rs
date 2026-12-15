@@ -4,8 +4,10 @@
 //! directly; the Direct3D 9 codes of GTA V Legacy are mapped on load.
 
 pub mod alias;
+pub mod bc7;
 pub mod bcpack;
 pub mod dds;
+pub mod encode;
 pub mod td6;
 pub mod ttpf;
 pub mod wtd_write;
