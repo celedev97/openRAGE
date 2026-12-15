@@ -7,8 +7,9 @@
 //! name hashes, the pages-info block and the names; in the graphics segment
 //! the pixel data of every texture in the padded layout of
 //! [`rdr2_storage`](crate::ytd::rdr2_storage), each aligned to 4 KiB (512
-//! bytes for the small ones). The sizes of both segments are what the
-//! archive stores as the resource's flags.
+//! bytes for the small ones), padded to a multiple of 64 KiB and declared as a
+//! single page, so that no pixel data crosses a page boundary. The sizes of
+//! both segments are what the archive stores as the resource's flags.
 
 use rage_resource::{Resource, ResourceError};
 
@@ -21,6 +22,8 @@ const GRAPHICS_BASE: u64 = 0x6000_0000;
 const TEXTURE_SIZE: usize = 0xB0;
 /// Where the embedded shader resource view starts in a texture structure.
 const VIEW_AT: u64 = 0x68;
+/// The graphics segment is one page, a multiple of 64 KiB (as in the game's dictionaries whose size is one).
+const PAGE: usize = 0x10000;
 
 /// The dictionary with `list` as its textures (texture, template structure), sorted by name hash.
 pub(super) fn build(dict: &TextureDictionary, merged: Merged) -> Result<Resource, ResourceError> {
@@ -52,8 +55,8 @@ pub(super) fn build(dict: &TextureDictionary, merged: Merged) -> Result<Resource
         }
         data_at.push((at, blocks));
     }
-    let graphics_len = graphics.finish();
-    let pages_at = has_pages_info.then(|| system.alloc(16 + 8 * (1 + graphics_pages(graphics_len))));
+    graphics.finish_to(PAGE);
+    let pages_at = has_pages_info.then(|| system.alloc(16 + 8 * 2));
     let name_at: Vec<usize> = list.iter().map(|(t, _)| system.alloc(t.name.len() + 1)).collect();
 
     let addr = |at: usize| SYSTEM_BASE + at as u64;
@@ -68,7 +71,7 @@ pub(super) fn build(dict: &TextureDictionary, merged: Merged) -> Result<Resource
     if let Some(at) = pages_at {
         root_bytes[8..16].copy_from_slice(&addr(at).to_le_bytes());
         system.bytes[at + 8] = 1;
-        system.bytes[at + 9] = graphics_pages(graphics_len) as u8;
+        system.bytes[at + 9] = 1;
     }
     system.bytes[root..root + 64].copy_from_slice(&root_bytes);
 
@@ -85,14 +88,8 @@ pub(super) fn build(dict: &TextureDictionary, merged: Merged) -> Result<Resource
         system.bytes[hashes_at + i * 4..hashes_at + i * 4 + 4].copy_from_slice(&name_hash(&tex.name).to_le_bytes());
         system.bytes[name_at[i]..name_at[i] + tex.name.len()].copy_from_slice(tex.name.as_bytes());
     }
-    system.finish();
+    system.finish_to(16);
     Ok(Resource { version: dict.version, system: system.bytes, graphics: graphics.bytes })
-}
-
-/// Pages of the graphics segment as the game's own dictionaries have them:
-/// one, and another for what does not fill a multiple of 64 KiB.
-fn graphics_pages(len: usize) -> usize {
-    if len.is_multiple_of(0x10000) { 1 } else { 2 }
 }
 
 /// A texture's shape written into its structure (pointers are set by the caller).
@@ -134,11 +131,9 @@ impl Segment {
         at
     }
 
-    /// Pads the segment to a multiple of 16 bytes (the unit of the sizes the
-    /// archive stores); returns its size.
-    fn finish(&mut self) -> usize {
-        let len = self.bytes.len().next_multiple_of(16);
+    /// Pads the segment to a multiple of `align` bytes.
+    fn finish_to(&mut self, align: usize) {
+        let len = self.bytes.len().next_multiple_of(align);
         self.bytes.resize(len, 0);
-        len
     }
 }

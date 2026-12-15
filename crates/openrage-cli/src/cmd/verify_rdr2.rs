@@ -282,8 +282,8 @@ fn check_changed_pixels(
 }
 
 /// Removing and adding the first texture again forces a rebuild: every
-/// texture must read back as it was, and the dictionary must take the space
-/// of the original.
+/// texture must read back as it was, and the dictionary must take about the
+/// space of the original.
 fn check_rebuilt(
     res: &rage_resource::Resource,
     dict: &rage_formats::ytd::TextureDictionary,
@@ -297,7 +297,7 @@ fn check_rebuilt(
     }
     let reread = rage_formats::ytd::parse_rdr2(&out.resource).map_err(|x| x.to_string())?;
     check_same_textures(&reread, dict)?;
-    check_sizes(res, &out.resource)
+    check_graphics_size(res.graphics.len(), out.resource.graphics.len())
 }
 
 /// Every texture of `dict` reads back from `reread` as it was.
@@ -318,16 +318,10 @@ fn check_same_textures(
     Ok(())
 }
 
-/// The rebuilt dictionary takes the sizes of the original.
-fn check_sizes(res: &rage_resource::Resource, out: &rage_resource::Resource) -> std::result::Result<(), String> {
-    if (out.system.len(), out.graphics.len()) != (res.system.len(), res.graphics.len()) {
-        return Err(format!(
-            "rebuilt sizes {}+{} differ from the original {}+{}",
-            out.system.len(),
-            out.graphics.len(),
-            res.system.len(),
-            res.graphics.len()
-        ));
+/// The graphics segment is padded to a page of 64 KiB, nothing else changes its size by much.
+fn check_graphics_size(old: usize, new: usize) -> std::result::Result<(), String> {
+    if new > old + 0x10000 || new + 0x10000 < old || !new.is_multiple_of(0x10000) {
+        return Err(format!("rebuilt graphics segment of {new} bytes, the original has {old}"));
     }
     Ok(())
 }
