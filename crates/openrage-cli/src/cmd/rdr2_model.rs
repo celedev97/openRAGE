@@ -57,10 +57,8 @@ fn check_options(vpath: &str, o: &ReplaceOptions) -> Result<()> {
     if o.collision.is_some() || o.drawable.is_some() {
         bail!("--collision and --drawable are not available for Red Dead Redemption 2 drawables yet");
     }
-    if o.mods {
-        bail!(
-            "--mods is not available for Red Dead Redemption 2 yet: write the file with --out and put it in lml/replace"
-        );
+    if o.out.is_none() && !o.mods {
+        bail!("--out or --mods is needed");
     }
     Ok(())
 }
@@ -100,9 +98,18 @@ fn level_meshes(obj: &Path, usable: &[u16], o: &ReplaceOptions) -> Result<Vec<ra
     Ok(meshes.into_iter().map(|(_, m)| m).collect())
 }
 
-pub(crate) fn replace_rdr2_drawable(node: Node, vpath: &str, obj: &Path, o: &ReplaceOptions) -> Result<()> {
+pub(crate) fn replace_rdr2_drawable(
+    game_dir: &Path,
+    node: Node,
+    vpath: &str,
+    obj: &Path,
+    o: &ReplaceOptions,
+    keys: Option<Arc<GtaVKeys>>,
+) -> Result<()> {
     check_options(vpath, o)?;
-    let Some(out) = o.out else { bail!("--out is needed") };
+    if o.mods && !matches!(node, Node::Rpf8File(..)) {
+        bail!("--mods needs a file inside the game's archives; use --out for a loose file");
+    }
     let (file, template) = read_template(node, vpath)?;
     let usable = rage_formats::ydr_write::usable_shaders_rdr2(&template)?;
     let mut levels = Vec::new();
@@ -111,7 +118,19 @@ pub(crate) fn replace_rdr2_drawable(node: Node, vpath: &str, obj: &Path, o: &Rep
     }
     let levels: Vec<&[_]> = levels.iter().map(Vec::as_slice).collect();
     let bytes = build_file(&file, &rage_formats::ydr_write::replace_lods_rdr2(&template, &levels)?)?;
-    fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
-    outln!("Saved {} ({})", out.display(), human(bytes.len() as u64));
+    if let Some(out) = o.out {
+        fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
+        outln!("Saved {} ({})", out.display(), human(bytes.len() as u64));
+    }
+    if o.mods {
+        let name = obj.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        super::edit::cmd_edit(
+            game_dir,
+            vpath,
+            Op::Set(bytes),
+            &format!("Replaced the meshes of {vpath} with {name}"),
+            keys,
+        )?;
+    }
     Ok(())
 }
