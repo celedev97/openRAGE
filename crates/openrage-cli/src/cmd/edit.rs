@@ -233,7 +233,7 @@ pub(crate) fn cmd_replace_model(
 ) -> Result<()> {
     let node = rage_mods::resolve(game_dir, vpath, keys.clone())?.0;
     if matches!(node, Node::Rpf8File(..) | Node::PlainFile(_)) {
-        return super::rdr2_model::replace_rdr2_drawable(node, vpath, obj, &o);
+        return super::rdr2_model::replace_rdr2_drawable(game_dir, node, vpath, obj, &o, keys);
     }
     let Node::ArchiveFile(rpf, id) = node else { bail!("{vpath} is not a file inside an archive") };
     let lower = vpath.to_ascii_lowercase();
