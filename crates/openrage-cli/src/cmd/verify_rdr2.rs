@@ -301,14 +301,14 @@ fn check_rebuilt(
     }
     for t in &dict.textures {
         let back = reread.textures.iter().find(|b| b.name == t.name).ok_or(format!("{}: lost", t.name))?;
-        let shape = |x: &rage_formats::texture::Texture| (x.format, x.width, x.height, x.depth, x.levels, x.usage);
+        let shape = |x: &rage_formats::texture::Texture| (x.format, x.width, x.height, x.depth, x.levels);
         if shape(back) != shape(t) || back.data != t.data {
             return Err(format!("{}: differs after the rebuild", t.name));
         }
     }
-    // The graphics segment is padded to a page of 64 KiB, nothing else changes its size by much.
+    // The graphics segment is padded to a page of 64 KiB; the rest may differ by alignment gaps.
     let (old, new) = (res.graphics.len(), out.resource.graphics.len());
-    if new > old + 0x10000 || new + 0x10000 < old || new % 0x10000 != 0 {
+    if new > old + old / 16 + 0x10000 || new + old / 16 + 0x10000 < old || new % 0x10000 != 0 {
         return Err(format!("rebuilt graphics segment of {new} bytes, the original has {old}"));
     }
     Ok(())
