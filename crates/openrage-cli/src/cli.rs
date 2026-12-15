@@ -281,6 +281,9 @@ pub(crate) enum Command {
         /// Instead of only reading files, parse every clip dictionary (.ycd; GTA VI .#cd) and evaluate its frames.
         #[arg(long, conflicts_with_all = ["textures", "models", "text", "meta", "audio"])]
         anims: bool,
+        /// Instead of only reading files, read every collision file (.ybn); with --list, one line of counts per file.
+        #[arg(long, conflicts_with_all = ["textures", "models", "text", "meta", "audio", "anims"])]
+        collisions: bool,
     },
     /// Show facts about a Scaleform movie (.gfx) or a Bink video (.bik, .bk2).
     Media {
