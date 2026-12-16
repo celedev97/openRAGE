@@ -326,7 +326,7 @@ fn textures_set_takes_a_picture_and_save_leaves_the_game_alone() {
             &path_str(&saved),
         ])
         .success();
-    assert!(out.lines()[0].starts_with("alpha: 16×16 BC7_UNORM with 2 mip levels ("), "{}", out.stdout);
+    assert!(out.lines()[0].starts_with("alpha: 16×16 BC7 with 2 mip levels ("), "{}", out.stdout);
     assert!(out.lines()[1].ends_with("replaced/added (0 new), 0 removed — dictionary rebuilt"), "{}", out.stdout);
     assert!(out.lines()[2].starts_with("Saved "), "{}", out.stdout);
     assert!(out.lines()[2].ends_with("the game was not changed."), "{}", out.stdout);
