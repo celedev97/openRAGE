@@ -215,6 +215,35 @@ fn replacing_or_removing_a_texture_needs_a_selected_one() {
 }
 
 #[test]
+fn the_texture_bar_lists_become_import_options() {
+    use openrage_app::textures::ImportSize;
+    use rage_formats::texture::encode::Codec;
+    let options = texture_edit::options_for(0, 0);
+    assert_eq!((options.codec, options.size), (None, None));
+    let options = texture_edit::options_for(6, 1);
+    assert_eq!((options.codec, options.size), (Some(Codec::Bc7), Some(ImportSize::Same)));
+    let options = texture_edit::options_for(3, 4);
+    assert_eq!((options.codec, options.size), (Some(Codec::Bc3), Some(ImportSize::Pixels(512, 512))));
+    let options = texture_edit::options_for(99, 99);
+    assert_eq!((options.codec, options.size), (None, None));
+}
+
+#[test]
+fn a_picture_becomes_an_edit_for_the_open_dictionary() {
+    let s = game_folder();
+    let game = game_path(&s);
+    let picture = game.join("picture.png");
+    let rgba = [200u8, 40, 90, 255].repeat(20 * 12);
+    std::fs::write(&picture, rage_formats::png(20, 12, &rgba).unwrap()).unwrap();
+    let options = texture_edit::options_for(3, 3);
+    let edit =
+        texture_edit::edit_from_file(&game, None, "common.rpf/textures/test.ytd", "alpha", &picture, &options).unwrap();
+    let rage_formats::ytd_write::Edit::Set(t) = edit else { panic!("expected a texture") };
+    assert_eq!((t.name.as_str(), t.width, t.height), ("alpha", 256, 256));
+    assert_eq!(t.format, rage_formats::texture::Format::BC3_UNORM);
+}
+
+#[test]
 fn texture_edits_outside_a_dictionary_do_nothing() {
     let s = game_folder();
     install_app(Some(&game_path(&s)));
