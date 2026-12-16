@@ -331,7 +331,7 @@ fn textures_set_takes_a_picture_and_save_leaves_the_game_alone() {
     assert!(out.lines()[2].starts_with("Saved "), "{}", out.stdout);
     assert!(out.lines()[2].ends_with("the game was not changed."), "{}", out.stdout);
     assert_eq!(&std::fs::read(&saved).unwrap()[..4], b"RSC7");
-    assert_eq!(s.run(&["history"]).success().lines()[0], "No recorded changes.");
+    assert_eq!(s.run(&["history"]).success().lines()[0], "No mods folder.");
 }
 
 #[test]
