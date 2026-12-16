@@ -1,6 +1,7 @@
 use rage_resource::Resource;
 
 use super::*;
+use crate::texture::encode::{Codec, EncodeOptions, texture_from_pixels};
 use crate::texture::{Dimension, Format};
 use crate::ytd::{Stored, parse, parse_rdr2};
 
@@ -333,17 +334,94 @@ fn rdr2_pixels_are_written_into_the_padded_layout() {
     assert_eq!(parse_rdr2(&out).unwrap().textures[0].data, new.data);
 }
 
+fn picture(name: &str, w: u32, h: u32, codec: Codec, levels: Option<u32>) -> Texture {
+    let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, 70, 255]).collect();
+    texture_from_pixels(name, w, h, &rgba, &EncodeOptions { codec, levels, ..Default::default() }).unwrap()
+}
+
+fn rdr2_names(d: &TextureDictionary) -> Vec<String> {
+    let mut n: Vec<String> = d.textures.iter().map(|t| t.name.clone()).collect();
+    n.sort();
+    n
+}
+
 #[test]
-fn rdr2_edits_other_than_same_shape_replacements_are_refused() {
+fn rdr2_textures_of_any_shape_replace_the_old_one() {
     let res = rdr2_resource();
     let dict = parse_rdr2(&res).unwrap();
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[Edit::Remove("sky".into())]));
-    assert_eq!(err, "sky: removing textures from RDR2 dictionaries is not supported yet");
-    let other = Texture { name: "cloud".into(), ..dict.textures[0].clone() };
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[Edit::Set(other)]));
-    assert_eq!(err, "cloud: adding textures to RDR2 dictionaries is not supported yet");
-    let bigger = texture("SKY", 16, Format::BC1_UNORM, 1);
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[Edit::Set(bigger)]));
-    assert!(err.starts_with("SKY: RDR2 textures can only be replaced"), "{err}");
-    assert!(err.contains("(BC1 8×8, 1 levels; the new one is BC1 16×16, 1 levels)"), "{err}");
+    for (w, h, codec, levels) in [
+        (16, 16, Codec::Bc3, None),
+        (256, 128, Codec::Bc7, None),
+        (300, 20, Codec::Bc1, None),
+        (64, 64, Codec::Bc5, Some(2)),
+        (33, 17, Codec::Rgba8, None),
+        (4, 4, Codec::Bc4, None),
+        (1, 1, Codec::Rgba8, Some(1)),
+        (512, 512, Codec::Bc7, Some(1)),
+    ] {
+        let new = picture("SKY", w, h, codec, levels);
+        let r = edit_rdr2(&res, &dict, &[Edit::Set(new.clone())]).unwrap();
+        assert!(!r.in_place, "{w}×{h}");
+        assert_eq!((r.replaced, r.added, r.removed), (1, 0, 0));
+        let back = parse_rdr2(&r.resource).unwrap();
+        assert!(back.errors.is_empty(), "{w}×{h} {codec:?}: {:?}", back.errors);
+        assert_eq!(rdr2_names(&back), ["sky"], "the stored name stays");
+        let t = &back.textures[0];
+        assert_eq!((t.width, t.height, t.levels, t.format), (new.width, new.height, new.levels, new.format));
+        assert_eq!(t.data, new.data, "{w}×{h} {codec:?}");
+        assert_eq!(r.resource.system.len() % 16, 0);
+        assert_eq!(r.resource.graphics.len() % 16, 0);
+    }
+}
+
+#[test]
+fn rdr2_textures_are_added_and_removed_and_listed_by_hash() {
+    let res = rdr2_resource();
+    let dict = parse_rdr2(&res).unwrap();
+    let edits = [
+        Edit::Set(picture("cloud", 32, 16, Codec::Bc7, None)),
+        Edit::Set(picture("moon", 8, 8, Codec::Bc3, None)),
+        Edit::Set(picture("star", 64, 64, Codec::Bc1, Some(3))),
+        Edit::Remove("sky".into()),
+    ];
+    let r = edit_rdr2(&res, &dict, &edits).unwrap();
+    assert_eq!((r.replaced, r.added, r.removed), (0, 3, 1));
+    let back = parse_rdr2(&r.resource).unwrap();
+    assert_eq!(rdr2_names(&back), ["cloud", "moon", "star"]);
+    for (t, e) in [("cloud", &edits[0]), ("moon", &edits[1]), ("star", &edits[2])] {
+        let Edit::Set(want) = e else { unreachable!() };
+        assert_eq!(back.textures.iter().find(|x| x.name == t).unwrap().data, want.data, "{t}");
+    }
+    let hashes_at = r.resource.u64(Resource::ROOT + 0x20).unwrap();
+    let hashes: Vec<u32> = (0..3).map(|i| r.resource.u32(hashes_at + i * 4).unwrap()).collect();
+    let by_list: Vec<u32> = back.textures.iter().map(|t| name_hash(&t.name)).collect();
+    assert_eq!(hashes, by_list);
+    assert!(hashes.is_sorted());
+    // Removing everything leaves an empty dictionary.
+    let r = edit_rdr2(&res, &dict, &[Edit::Remove("SKY".into())]).unwrap();
+    assert!(parse_rdr2(&r.resource).unwrap().textures.is_empty());
+    assert!(edit_rdr2(&res, &dict, &[Edit::Remove("nope".into())]).is_err());
+}
+
+#[test]
+fn a_rebuilt_rdr2_dictionary_keeps_its_pages_info() {
+    let mut res = rdr2_resource();
+    res.system[8..16].copy_from_slice(&0x5000_0200u64.to_le_bytes());
+    let dict = parse_rdr2(&res).unwrap();
+    let r = edit_rdr2(&res, &dict, &[Edit::Set(picture("sky", 256, 256, Codec::Bc1, None))]).unwrap();
+    let info = r.resource.u64(Resource::ROOT + 8).unwrap();
+    assert_eq!(r.resource.u8(info + 8).unwrap(), 1);
+    assert_eq!(r.resource.u8(info + 9).unwrap(), 1);
+    assert_eq!(r.resource.graphics.len() % 0x10000, 0);
+    assert_eq!(parse_rdr2(&r.resource).unwrap().textures.len(), 1);
+}
+
+#[test]
+fn a_same_shape_rdr2_edit_stays_in_place() {
+    let res = rdr2_resource();
+    let dict = parse_rdr2(&res).unwrap();
+    let new = Texture { data: vec![9; 32], ..dict.textures[0].clone() };
+    let r = edit_rdr2(&res, &dict, &[Edit::Set(new)]).unwrap();
+    assert!(r.in_place);
+    assert_eq!(r.resource.system, res.system);
 }

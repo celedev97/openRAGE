@@ -281,6 +281,39 @@ fn check_changed_pixels(
     Ok(())
 }
 
+/// Removing and adding the first texture again forces a rebuild: every
+/// texture must read back as it was, and the dictionary must take about the
+/// space of the original.
+fn check_rebuilt(
+    res: &rage_resource::Resource,
+    dict: &rage_formats::ytd::TextureDictionary,
+) -> std::result::Result<(), String> {
+    use rage_formats::ytd_write::{Edit, edit_rdr2};
+    let first = dict.textures[0].clone();
+    let edits = [Edit::Remove(first.name.clone()), Edit::Set(first)];
+    let out = edit_rdr2(res, dict, &edits).map_err(|x| x.to_string())?;
+    if out.in_place {
+        return Err("a removed and added texture did not rebuild the dictionary".into());
+    }
+    let reread = rage_formats::ytd::parse_rdr2(&out.resource).map_err(|x| x.to_string())?;
+    if !reread.errors.is_empty() || reread.textures.len() != dict.textures.len() {
+        return Err(format!("rebuilt dictionary reads back with errors: {:?}", reread.errors));
+    }
+    for t in &dict.textures {
+        let back = reread.textures.iter().find(|b| b.name == t.name).ok_or(format!("{}: lost", t.name))?;
+        let shape = |x: &rage_formats::texture::Texture| (x.format, x.width, x.height, x.depth, x.levels);
+        if shape(back) != shape(t) || back.data != t.data {
+            return Err(format!("{}: differs after the rebuild", t.name));
+        }
+    }
+    // The graphics segment is padded to a page of 64 KiB; the rest may differ by alignment gaps.
+    let (old, new) = (res.graphics.len(), out.resource.graphics.len());
+    if new > old + old / 16 + 0x10000 || new + old / 16 + 0x10000 < old || new % 0x10000 != 0 {
+        return Err(format!("rebuilt graphics segment of {new} bytes, the original has {old}"));
+    }
+    Ok(())
+}
+
 /// Writes every texture of every dictionary in the archive in place (first
 /// its own pixels, which must give the same resource back, then changed
 /// pixels for the first texture, which must read back as written and leave
@@ -290,7 +323,10 @@ fn textures(rpf: &Rpf8, label: &str, tally: &mut Tally) {
     for (i, e) in entries.iter().enumerate() {
         let Some((res, dict)) = writable_dictionary(rpf, e) else { continue };
         let name = format!("{label}/{}", rpf.entry_name(i));
-        match check_own_pixels(&res, &dict).and_then(|()| check_changed_pixels(&res, &dict)) {
+        match check_own_pixels(&res, &dict)
+            .and_then(|()| check_changed_pixels(&res, &dict))
+            .and_then(|()| check_rebuilt(&res, &dict))
+        {
             Ok(()) => {
                 tally.dictionaries += 1;
                 tally.textures += dict.textures.len();

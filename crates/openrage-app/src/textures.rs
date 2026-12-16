@@ -43,26 +43,30 @@ fn not_in_archive(vpath: &str) -> String {
 }
 
 /// The result of rewriting an RDR2 dictionary: `file` is its RSC8 header
-/// followed by the changed pages.
-fn rdr2_result(mut file: Vec<u8>, changed: &rage_resource::Resource, replaced: usize) -> EditResult {
+/// (with the sizes of the new pages) followed by the pages.
+fn rdr2_result(mut file: Vec<u8>, edit: ytd_write::Rdr2Edit) -> EditResult {
     file.truncate(16);
-    file.extend(&changed.system);
-    file.extend(&changed.graphics);
-    EditResult { file, in_place: true, replaced, added: 0, removed: 0 }
+    let flags = u64::from_le_bytes(file[8..16].try_into().expect("8 bytes"));
+    let size = |len: usize, old: u64| (len as u64 & 0xFFFF_FFF0) | (old & 0xF);
+    let flags = size(edit.resource.system.len(), flags) | size(edit.resource.graphics.len(), flags >> 32) << 32;
+    file[8..16].copy_from_slice(&flags.to_le_bytes());
+    file.extend(&edit.resource.system);
+    file.extend(&edit.resource.graphics);
+    EditResult { file, in_place: edit.in_place, replaced: edit.replaced, added: edit.added, removed: edit.removed }
 }
 
-fn rdr2_rewrite(res: &rage_resource::Resource, edits: &[Edit]) -> Result<rage_resource::Resource> {
+fn rdr2_rewrite(res: &rage_resource::Resource, edits: &[Edit]) -> Result<ytd_write::Rdr2Edit> {
     let dict = rage_formats::ytd::parse_rdr2(res).context("reading the texture dictionary")?;
-    Ok(ytd_write::apply_rdr2(res, &dict, edits)?)
+    Ok(ytd_write::edit_rdr2(res, &dict, edits)?)
 }
 
-/// RDR2: same-shape replacements, written into the padded layout.
+/// RDR2: replacements, additions and removals, written into the game's padded layout.
 fn edit_rdr2_packed(rpf: Arc<rage_rpf::Rpf8>, i: usize, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
     let entry = rpf.entries().and_then(|e| e.get(i)).with_context(|| format!("{vpath} not found"))?.clone();
     let res = rpf.read_resource(&entry)?;
     let changed = rdr2_rewrite(&res, edits)?;
     let file = rpf.resource_file(&entry)?;
-    Ok(rdr2_result(file, &changed, edits.len()))
+    Ok(rdr2_result(file, changed))
 }
 
 /// RDR2: a dictionary already replaced in lml/replace (an RSC8 file); `None`
@@ -73,7 +77,7 @@ fn edit_rdr2_replaced(path: &Path, edits: &[Edit]) -> Result<Option<EditResult>>
     };
     let changed = rdr2_rewrite(&res, edits)?;
     let file = std::fs::read(path)?;
-    Ok(Some(rdr2_result(file, &changed, edits.len())))
+    Ok(Some(rdr2_result(file, changed)))
 }
 
 /// GTA IV (.wtd): an RSC5 resource inside an image archive.

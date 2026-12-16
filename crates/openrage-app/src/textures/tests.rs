@@ -82,13 +82,20 @@ fn folders_cannot_be_edited() {
 }
 
 #[test]
-fn an_rdr2_result_is_the_header_and_the_changed_pages() {
-    let changed = Resource { version: 2, system: vec![1, 2, 3], graphics: vec![4, 5] };
-    let original: Vec<u8> = (0..40).collect();
-    let result = rdr2_result(original.clone(), &changed, 2);
-    assert_eq!(&result.file[..16], &original[..16]);
-    assert_eq!(&result.file[16..], [1, 2, 3, 4, 5]);
-    assert_eq!((result.in_place, result.replaced, result.added, result.removed), (true, 2, 0, 0));
+fn an_rdr2_result_is_the_header_with_the_new_sizes_and_the_pages() {
+    let resource = Resource { version: 2, system: vec![1; 32], graphics: vec![2; 16] };
+    let edit = ytd_write::Rdr2Edit { resource, in_place: false, replaced: 1, added: 2, removed: 3 };
+    let mut original = b"RSC8".to_vec();
+    original.extend(0x1F02u32.to_le_bytes());
+    // Old sizes 0x40 and 0x100 with the version in the low nibbles.
+    original.extend((0x40u64 | 0x100 << 32 | 2 << 32).to_le_bytes());
+    original.extend([9; 24]);
+    let result = rdr2_result(original.clone(), edit);
+    assert_eq!(&result.file[..8], &original[..8]);
+    let flags = u64::from_le_bytes(result.file[8..16].try_into().unwrap());
+    assert_eq!(flags, 32 | 16 << 32 | 2 << 32);
+    assert_eq!(&result.file[16..], [[1u8; 32].as_slice(), &[2u8; 16]].concat());
+    assert_eq!((result.in_place, result.replaced, result.added, result.removed), (false, 1, 2, 3));
 }
 
 #[test]
