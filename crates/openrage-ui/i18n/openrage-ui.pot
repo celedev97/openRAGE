@@ -5218,3 +5218,27 @@ msgstr ""
 #: crates/openrage-ui/ui/components/tour.slint:320
 msgid "Done"
 msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2970
+msgid "Format of imported pictures"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2971
+msgid "Same format"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2971
+msgid "Automatic"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2976
+msgid "Size of imported pictures"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2977
+msgid "Picture size"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2977
+msgid "Same size"
+msgstr ""
