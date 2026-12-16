@@ -1211,6 +1211,9 @@ export component AppWindow inherits Window {
     // Opens the Fluxer community in the browser.
     callback join-community();
     callback texture-add();
+    // How a picture picked for Add or Replace is stored: an index into the lists of the texture bar.
+    in-out property <int> texture-import-format;
+    in-out property <int> texture-import-size;
     callback texture-remove();
     callback cancel-task();
     callback open-setup();
@@ -2658,6 +2661,18 @@ export component AppWindow inherits Window {
                             icon: @image-url("../icons/unlock.svg");
                             colorize-icon: true;
                             clicked => { root.unlock-visible = true; }
+                        }
+                        if root.edit-mode: ComboBox {
+                            width: 140px;
+                            accessible-label: @tr("Format of imported pictures");
+                            model: [@tr("Same format"), @tr("Automatic"), "BC1 (DXT1)", "BC3 (DXT5)", "BC4", "BC5", "BC7", "RGBA"];
+                            current-index <=> root.texture-import-format;
+                        }
+                        if root.edit-mode: ComboBox {
+                            width: 140px;
+                            accessible-label: @tr("Size of imported pictures");
+                            model: [@tr("Picture size"), @tr("Same size"), "128×128", "256×256", "512×512", "1024×1024", "2048×2048"];
+                            current-index <=> root.texture-import-size;
                         }
                         if root.edit-mode: AccentButton {
                             text: @tr("Add…");

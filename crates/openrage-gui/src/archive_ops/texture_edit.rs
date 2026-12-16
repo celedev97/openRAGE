@@ -3,6 +3,8 @@
 
 use super::TextureAction;
 use crate::*;
+use openrage_app::textures::{ImportOptions, ImportSize};
+use rage_formats::texture::encode::Codec;
 use rage_formats::ytd_write::{Edit, EditResult};
 
 /// Whether the open texture list can only be viewed (particle dictionaries).
@@ -25,30 +27,69 @@ pub(super) fn open_dictionary() -> Option<OpenDictionary> {
     })
 }
 
-/// The change to make: removal of the selected texture, or a DDS file the user picks; `None` when the pick is
-/// cancelled or the file cannot be read, which is then shown in the status line.
+/// How pictures are to be stored, from the two lists of the texture bar.
+pub(super) fn import_options(ui: &AppWindow) -> ImportOptions {
+    options_for(ui.get_texture_import_format(), ui.get_texture_import_size())
+}
+
+pub(super) fn options_for(format: i32, size: i32) -> ImportOptions {
+    const CODECS: [Codec; 7] = [Codec::Auto, Codec::Bc1, Codec::Bc3, Codec::Bc4, Codec::Bc5, Codec::Bc7, Codec::Rgba8];
+    let square = |side: u32| Some(ImportSize::Pixels(side, side));
+    let size = match size {
+        1 => Some(ImportSize::Same),
+        2 => square(128),
+        3 => square(256),
+        4 => square(512),
+        5 => square(1024),
+        6 => square(2048),
+        _ => None,
+    };
+    let codec = usize::try_from(format - 1).ok().and_then(|i| CODECS.get(i).copied());
+    ImportOptions { codec, size, ..Default::default() }
+}
+
+/// The change to make: removal of the selected texture, or a picture or DDS file the user picks; `None` when the
+/// pick is cancelled or the file cannot be used, which is then shown in the status line.
 pub(super) fn pick_edit(
     action: TextureAction,
-    selected: &Option<String>,
+    (game_dir, keys, ytd, selected): &OpenDictionary,
+    options: &ImportOptions,
     weak: &slint::Weak<AppWindow>,
 ) -> Option<Edit> {
     if action == TextureAction::Remove {
         return Some(Edit::Remove(selected.clone().unwrap_or_default()));
     }
-    let title = if action == TextureAction::Replace { "Replace texture with DDS" } else { "Add texture from DDS" };
-    let file = rfd::FileDialog::new().set_title(title).add_filter("DDS texture", &["dds"]).pick_file()?;
+    let title = if action == TextureAction::Replace { "Replace texture" } else { "Add texture" };
+    let file = rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("Pictures and DDS textures", &["png", "jpg", "jpeg", "tga", "bmp", "webp", "dds"])
+        .add_filter("DDS texture", &["dds"])
+        .pick_file()?;
     let name = match action {
         TextureAction::Replace => selected.clone().unwrap_or_default(),
         _ => file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(),
     };
-    match openrage_app::textures::texture_from_dds(&name, &file) {
-        Ok(t) => Some(Edit::Set(t)),
+    match edit_from_file(game_dir, keys.clone(), browser::texture_owner(ytd), &name, &file, options) {
+        Ok(edit) => Some(edit),
         Err(e) => {
             let msg = format!("{e:#}");
             let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
             None
         }
     }
+}
+
+/// The edit that puts `file` into the dictionary at `ytd` as `name`.
+pub(super) fn edit_from_file(
+    game_dir: &Path,
+    keys: Option<Arc<GtaVKeys>>,
+    ytd: &str,
+    name: &str,
+    file: &Path,
+    options: &ImportOptions,
+) -> anyhow::Result<Edit> {
+    let existing = openrage_app::textures::existing_texture(game_dir, keys, ytd, name);
+    Ok(Edit::Set(openrage_app::textures::texture_from_file(name, file, options, existing.as_ref())?))
 }
 
 /// The status line after writing the dictionary.

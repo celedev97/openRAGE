@@ -225,6 +225,38 @@ impl ImportSize {
     }
 }
 
+/// The texture named `name` of the dictionary (or model) at `vpath`, as the
+/// game sees it; `None` if there is none or the dictionary cannot be read.
+pub fn existing_texture(
+    game_dir: &Path,
+    keys: Option<Arc<GtaVKeys>>,
+    vpath: &str,
+    name: &str,
+) -> Option<rage_formats::texture::Texture> {
+    let (node, _) = rage_mods::resolve(game_dir, vpath, keys).ok()?;
+    let dict = dictionary_of(node, vpath)?;
+    dict.textures.into_iter().find(|t| t.name.eq_ignore_ascii_case(name))
+}
+
+fn dictionary_of(node: Node, vpath: &str) -> Option<rage_formats::ytd::TextureDictionary> {
+    use rage_formats::ytd;
+    match node {
+        Node::Rpf8File(rpf, i) => ytd::parse_rdr2(&rpf.read_resource(rpf.entries()?.get(i)?).ok()?).ok(),
+        Node::PlainFile(path) => {
+            ytd::parse_rdr2(&rage_rpf::rpf8::parse_resource_file(&std::fs::read(path).ok()?)?).ok()
+        }
+        Node::Gta4File(archive, id) => {
+            let res = rage_resource::Resource::from_rsc5(&archive.read(id).ok()?).ok()?;
+            if is_gta4_model(vpath) { gta4_model_textures(&res) } else { ytd::parse_gta4(&res).ok() }
+        }
+        Node::ArchiveFile(rpf, id) => {
+            let res = rpf.read_resource(id).ok()?;
+            if gta5_model_ext(vpath).is_some() { gta5_model_textures(&res, vpath) } else { ytd::parse(&res).ok() }
+        }
+        _ => None,
+    }
+}
+
 /// A texture for the dictionary under `name` from a picture file (PNG, JPEG,
 /// TGA, BMP, GIF, WebP) or a DDS file (taken as it is, `options` do not
 /// apply). `existing` is the texture of that name the dictionary has, if any.

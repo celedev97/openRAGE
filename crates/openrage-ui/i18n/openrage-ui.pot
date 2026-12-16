@@ -3720,3 +3720,27 @@ msgstr ""
 #: crates/openrage-ui/ui/components/labels.slint:81
 msgid "Copy “{}”"
 msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2667
+msgid "Format of imported pictures"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2668
+msgid "Same format"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2668
+msgid "Automatic"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2673
+msgid "Size of imported pictures"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2674
+msgid "Picture size"
+msgstr ""
+
+#: crates/openrage-ui/ui/windows/main.slint:2674
+msgid "Same size"
+msgstr ""
