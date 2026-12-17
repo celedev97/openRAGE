@@ -240,14 +240,22 @@ pub fn existing_texture(
 
 fn dictionary_of(node: Node, vpath: &str) -> Option<rage_formats::ytd::TextureDictionary> {
     match node {
-        Node::Rpf8File(rpf, i) => rdr2_dictionary(&rpf.read_resource(rpf.entries()?.get(i)?).ok()?),
-        Node::PlainFile(path) => rdr2_dictionary(&rage_rpf::rpf8::parse_resource_file(&std::fs::read(path).ok()?)?),
+        Node::Rpf8File(rpf, i) => rpf8_dictionary(&rpf, i),
+        Node::PlainFile(path) => plain_dictionary(&path),
         Node::Gta4File(archive, id) => {
             gta4_dictionary(&rage_resource::Resource::from_rsc5(&archive.read(id).ok()?).ok()?, vpath)
         }
         Node::ArchiveFile(rpf, id) => gta5_dictionary(&rpf.read_resource(id).ok()?, vpath),
         _ => None,
     }
+}
+
+fn rpf8_dictionary(rpf: &rage_rpf::rpf8::Rpf8, index: usize) -> Option<rage_formats::ytd::TextureDictionary> {
+    rdr2_dictionary(&rpf.read_resource(rpf.entries()?.get(index)?).ok()?)
+}
+
+fn plain_dictionary(path: &Path) -> Option<rage_formats::ytd::TextureDictionary> {
+    rdr2_dictionary(&rage_rpf::rpf8::parse_resource_file(&std::fs::read(path).ok()?)?)
 }
 
 fn rdr2_dictionary(res: &rage_resource::Resource) -> Option<rage_formats::ytd::TextureDictionary> {
