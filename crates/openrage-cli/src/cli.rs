@@ -143,6 +143,8 @@ pub(crate) enum Command {
     /// Write XML (as `xml` prints it, edited) as a Red Dead Redemption 2 .ymap or .ytyp. The
     /// structures come from template files: the game's own, or yours (a .ytyp with rooms
     /// and portals, say); the first is the base, the others add the structures it lacks.
+    /// With one PSO file as the template (a stock `_manifest.ymf`), writes a PSO file of that
+    /// kind, e.g. a manifest for new .ymap and .ytyp names.
     XmlWrite {
         /// The XML file.
         xml: PathBuf,

@@ -356,12 +356,27 @@ pub(crate) fn cmd_xml_write(
     if let Ok(names) = open_index(game_dir).and_then(|i| Ok(i.known_names()?)) {
         rage_formats::names::register(names);
     }
+    if let [template] = templates
+        && openrage_app::metadata::is_pso_file(template)
+    {
+        return write_pso(template, xml, out);
+    }
     let templates: Vec<_> = templates
         .iter()
         .map(|t| openrage_app::metadata::rdr2_template(game_dir, keys.clone(), t).with_context(|| t.clone()))
         .collect::<Result<_>>()?;
     let text = fs::read_to_string(xml).with_context(|| format!("reading {}", xml.display()))?;
     let data = openrage_app::metadata::rdr2_from_xml(&templates, &text, deflate)?;
+    fs::write(out, &data).with_context(|| format!("writing {}", out.display()))?;
+    outln!("Wrote {} ({})", out.display(), human(data.len() as u64));
+    Ok(())
+}
+
+/// Writes XML as a PSO file (a resource's `_manifest.ymf`, say) with the schema of `template`.
+fn write_pso(template: &str, xml: &Path, out: &Path) -> Result<()> {
+    let base = fs::read(template).with_context(|| format!("reading {template}"))?;
+    let text = fs::read_to_string(xml).with_context(|| format!("reading {}", xml.display()))?;
+    let data = openrage_app::metadata::rdr2_pso_from_xml(&base, &text)?;
     fs::write(out, &data).with_context(|| format!("writing {}", out.display()))?;
     outln!("Wrote {} ({})", out.display(), human(data.len() as u64));
     Ok(())

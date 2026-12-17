@@ -79,7 +79,7 @@ fn from_bytes_for(data: &[u8], rdr2: bool) -> Result<Xml> {
         return from_psin(data);
     }
     if rage_formats::pso::is_pso(data) {
-        return from_pso(data, rdr2);
+        return if rdr2 { from_pso(data, true) } else { from_pso_either(data) };
     }
     if rage_formats::rbf::is_rbf(data) {
         let (text, errors, root) = rage_formats::rbf::to_xml(data)?;
@@ -96,6 +96,19 @@ fn from_psin(data: &[u8]) -> Result<Xml> {
     let psin = rage_formats::psin::parse(data)?;
     let (text, errors) = psin.to_xml();
     Ok(Xml { text, encoding: Encoding::Pso, root: Some(psin.root_type()), errors })
+}
+
+/// A PSO file of unknown origin (a file on disk): read as a GTA V one, and as a Red Dead
+/// Redemption 2 one (whose pointers differ) when that is the one that reads without problems.
+fn from_pso_either(data: &[u8]) -> Result<Xml> {
+    let gta = from_pso(data, false);
+    if gta.as_ref().is_ok_and(|x| x.errors.is_empty()) {
+        return gta;
+    }
+    match from_pso(data, true) {
+        Ok(x) if x.errors.is_empty() => Ok(x),
+        _ => gta,
+    }
 }
 
 fn from_pso(data: &[u8], rdr2: bool) -> Result<Xml> {
@@ -188,6 +201,22 @@ pub fn rdr2_from_xml(templates: &[Resource], xml: &str, deflate: bool) -> Result
     Ok(base.from_xml(xml)?.to_rsc8(deflate)?)
 }
 
+/// Whether the file at `spec` is a PSO file (a `.ymf` manifest, say): such a file can serve as
+/// the template of [`rdr2_pso_from_xml`].
+pub fn is_pso_file(spec: &str) -> bool {
+    Path::new(spec).is_file()
+        && std::fs::File::open(spec).is_ok_and(|mut f| {
+            let mut magic = [0u8; 4];
+            std::io::Read::read_exact(&mut f, &mut magic).is_ok() && rage_formats::pso::is_pso(&magic)
+        })
+}
+
+/// Writes XML (as `xml` prints it for a PSO file) as a Red Dead Redemption 2 PSO file, such as
+/// the `_manifest.ymf` of a resource, with the schema of the template file.
+pub fn rdr2_pso_from_xml(template: &[u8], xml: &str) -> Result<Vec<u8>> {
+    Ok(rage_formats::pso::parse_rdr2(template)?.from_xml(xml)?)
+}
+
 /// Reads a metadata file (mods included) and converts it to XML.
 pub fn load(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str) -> Result<Xml> {
     let (node, _) = rage_mods::resolve(game_dir, vpath, keys)?;
@@ -232,6 +261,26 @@ mod tests {
             root,
         };
         rage_formats::ytd_write::rebuild(&dict).unwrap()
+    }
+
+    /// A manifest of the game, read as XML, written back and read again (a file of the folder
+    /// `OPENRAGE_RDR2_MANIFEST_DIR`, when set), with a new name in place of one of the old.
+    #[test]
+    fn stock_manifests_round_trip_and_take_new_names() {
+        let Ok(dir) = std::env::var("OPENRAGE_RDR2_MANIFEST_DIR") else { return };
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let data = std::fs::read(entry.unwrap().path()).unwrap();
+            let xml = from_bytes(&data).unwrap();
+            assert!(xml.errors.is_empty(), "{:?}", xml.errors);
+            let written = rdr2_pso_from_xml(&data, &xml.text).unwrap();
+            assert_eq!(from_bytes(&written).unwrap().text, xml.text);
+            let Some((head, tail)) = xml.text.split_once("<itypName>") else { continue };
+            let Some((_, rest)) = tail.split_once("</itypName>") else { continue };
+            let renamed = format!("{head}<itypName>openrage_test</itypName>{rest}");
+            let written = from_bytes(&rdr2_pso_from_xml(&data, &renamed).unwrap()).unwrap();
+            let hash = rage_core::hash::joaat("openrage_test");
+            assert!(written.text.contains(&format!("<itypName>hash_{hash:08X}</itypName>")), "{}", written.text);
+        }
     }
 
     #[test]
