@@ -171,21 +171,27 @@ pub fn usable_shaders_rdr2(template: &Resource) -> Result<Vec<u16>, ResourceErro
     Ok(shaders)
 }
 
+/// Whether the vertices of the buffer at `vb` are bound to more than one bone.
+fn has_several_bones(template: &Resource, vb: u64) -> Result<bool, ResourceError> {
+    let (count, data) = (template.u32(vb + 0x08)? as usize, template.u64(vb + 0x18)?);
+    let offsets = template.bytes(template.u64(vb + 0x38)?, SIZES_AT)?;
+    for s in read_slots(template, vb)?.iter().filter(|s| s.slot == SLOT_INDICES && s.format == FORMAT_RGBA8_UINT) {
+        let offset = u32::from_le_bytes(offsets[s.slot * 4..s.slot * 4 + 4].try_into().unwrap_or_default());
+        let stream = template.bytes(data + u64::from(offset), s.size * count)?;
+        if stream.chunks_exact(s.size).any(|v| v != s.first.as_slice()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the template's vertices are bound to more than one bone. The new
 /// vertices of such a template are all bound like the template's first vertex.
 pub fn is_skinned_rdr2(template: &Resource) -> Result<bool, ResourceError> {
     check_template(template)?;
     for g in template_geometries(template)? {
-        let vb = template.u64(g.geometry + 0x08)?;
-        let (count, data) = (template.u32(vb + 0x08)? as usize, template.u64(vb + 0x18)?);
-        let declaration = template.u64(vb + 0x38)?;
-        let offsets = template.bytes(declaration, SIZES_AT)?;
-        for s in read_slots(template, vb)?.iter().filter(|s| s.slot == SLOT_INDICES && s.format == FORMAT_RGBA8_UINT) {
-            let offset = u32::from_le_bytes(offsets[s.slot * 4..s.slot * 4 + 4].try_into().unwrap_or_default());
-            let stream = template.bytes(data + u64::from(offset), s.size * count)?;
-            if stream.chunks_exact(s.size).any(|v| v != s.first.as_slice()) {
-                return Ok(true);
-            }
+        if has_several_bones(template, template.u64(g.geometry + 0x08)?)? {
+            return Ok(true);
         }
     }
     Ok(false)
