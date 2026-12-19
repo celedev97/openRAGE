@@ -31,11 +31,21 @@ impl Session {
         }
     }
 
+    /// True if files dropped from other applications will not arrive: a Wayland session whose window is not on X11.
+    pub(crate) fn misses_drops(&self) -> bool {
+        self.wayland.as_deref().is_some_and(|s| !s.is_empty()) && !self.wants_x11()
+    }
+
     /// True if the window should be opened on X11 although the session is Wayland.
     pub(crate) fn wants_x11(&self) -> bool {
         let set = |v: &Option<String>| v.as_deref().is_some_and(|s| !s.is_empty());
         self.asked && set(&self.wayland) && set(&self.x11) && !set(&self.slint_backend)
     }
+}
+
+/// Whether this session loses files dropped from other applications (see [`Session::misses_drops`]).
+pub(crate) fn drops_missing(setting: bool) -> bool {
+    cfg!(target_os = "linux") && Session::from_env(setting).misses_drops()
 }
 
 /// True where the choice exists: a window system without file drops beside one with them.
@@ -68,6 +78,15 @@ pub(crate) fn prefer_file_drops(_setting: bool) {}
 #[cfg(test)]
 mod tests {
     use super::Session;
+
+    #[test]
+    fn drops_are_missed_only_on_a_wayland_window() {
+        let some = |v: &str| Some(v.to_owned());
+        let wayland = Session { wayland: some("wayland-0"), x11: some(":0"), ..Session::default() };
+        assert!(wayland.misses_drops());
+        assert!(!Session { asked: true, ..wayland.clone() }.misses_drops());
+        assert!(!Session { x11: some(":0"), ..Session::default() }.misses_drops());
+    }
 
     fn session(wayland: &str, x11: &str) -> Session {
         let some = |s: &str| Some(s.to_owned());

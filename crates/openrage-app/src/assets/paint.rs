@@ -123,7 +123,15 @@ fn unit(c: [u8; 3], kind: f32) -> [f32; 4] {
 /// The colour of the combination a shader takes, if any: paint on
 /// `vehicle_paint*` (secondary on `vehicle_paint2*`), the trim colour on the
 /// interior's (grey) textures, the dashboard colour on the dashboard's.
+/// GTA IV's paint is named after the colour it takes (see `rage_formats::wdr`).
 pub fn colour_for(shader: &str, paint: &Paint) -> Option<[u8; 3]> {
+    if let Some(colour) = shader.strip_prefix("gta_vehicle_paint") {
+        return match colour {
+            "1" => Some(paint.primary),
+            "2" => Some(paint.secondary),
+            _ => None,
+        };
+    }
     if shader.starts_with("vehicle_paint2") {
         Some(paint.secondary)
     } else if shader.starts_with("vehicle_paint") {
@@ -137,20 +145,35 @@ pub fn colour_for(shader: &str, paint: &Paint) -> Option<[u8; 3]> {
     }
 }
 
+/// The name of a vehicle shader, empty for those that take nothing of a paint.
+fn shader_name(hash: u32) -> &'static str {
+    /// GTA IV's, which the list of GTA V's names does not have.
+    const GTA4: [&str; 5] = [
+        "gta_vehicle_paint1",
+        "gta_vehicle_paint2",
+        "gta_vehicle_paint3",
+        "gta_vehicle_vehglass",
+        "gta_vehicle_vehglass_inner",
+    ];
+    rage_formats::shaders::name(hash)
+        .or_else(|| GTA4.into_iter().find(|n| rage_core::hash::joaat(n) == hash))
+        .unwrap_or_default()
+}
+
 /// Puts the colours of `paint` on the model's materials (see [`colour_for`])
 /// and marks paint and glass with `kinds` (in the colour's fourth value),
 /// when given.
 pub fn apply(model: &LoadedModel, look: &mut Look, paint: Option<Paint>, kinds: Option<Kinds>) {
     for (slot, m) in model.materials.iter().zip(look.materials.iter_mut()) {
-        let name = rage_formats::shaders::name(slot.name_hash).unwrap_or("");
+        let name = shader_name(slot.name_hash);
         let colour = paint.as_ref().and_then(|p| if slot.wheel { p.wheels } else { colour_for(name, p) });
         if let Some(c) = colour {
             m.tint = unit(c, m.tint[3]);
         }
         let kind = kinds.and_then(|k| {
-            if slot.paint {
+            if slot.paint || name.starts_with("gta_vehicle_paint") {
                 Some(k.paint)
-            } else if rage_formats::shaders::is_vehicle_glass(slot.name_hash) {
+            } else if name.trim_start_matches("gta_").starts_with("vehicle_vehglass") {
                 Some(k.glass)
             } else {
                 None

@@ -51,12 +51,11 @@ pub fn disable(cfg: &mut Config, id: &str) -> bool {
 
 /// The game a folder holds.
 pub fn game_id(dir: &Path) -> GameId {
-    if crate::detect::is_rdr2_dir(dir) {
-        GameId::Rdr2
-    } else if crate::gta4::is_gta4_dir(dir) {
-        GameId::Gta4
-    } else {
-        GameId::Gta5
+    use rage_core::game::Game;
+    match crate::detect::game_of(dir, &["rdr2", "gta4"]) {
+        Some(Game::Rdr2) => GameId::Rdr2,
+        Some(Game::Gta4) => GameId::Gta4,
+        _ => GameId::Gta5,
     }
 }
 
@@ -457,7 +456,7 @@ pub fn from_plugin_model(model: &Model, name: &str) -> crate::models::LoadedMode
                 texture_names.push(tex.clone());
                 samplers.push((drawable::param::DIFFUSE_TEX, tex));
             }
-            drawable::Shader { name_hash, textures: texture_names, samplers }
+            drawable::Shader { name_hash, textures: texture_names, samplers, ..Default::default() }
         })
         .collect();
     let dictionary = (!textures.is_empty()).then(|| TextureDictionary {
@@ -853,6 +852,7 @@ mod tests {
             name_hash: rage_core::hash::joaat("default"),
             textures: vec![t.to_owned()],
             samplers: vec![(drawable::param::DIFFUSE_SAMPLER, t.to_owned())],
+            ..Default::default()
         };
         let body = Drawable {
             name: "body".into(),

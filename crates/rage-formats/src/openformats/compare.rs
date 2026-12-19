@@ -134,11 +134,41 @@ fn lods_difference(a: &OfDrawable, b: &OfDrawable, rank: &[usize]) -> Option<Str
 /// and read back (`b`), if any. Bones may be in another order (the text
 /// lists them as a tree); blend indices and bone references must follow.
 pub fn difference(a: &OfDrawable, b: &OfDrawable) -> Option<String> {
+    let rank = a.skeleton.as_ref().map(write::bone_ranks).unwrap_or_default();
+    difference_by(a, b, &rank)
+}
+
+/// The first difference between a model of a game file and the same model
+/// after the file was written anew, if any. The bounds may differ: the
+/// writer fits them to the meshes, the game's are often a little larger.
+pub fn rewritten_difference(a: &OfDrawable, b: &OfDrawable) -> Option<String> {
+    let mut b = b.clone();
+    (b.center, b.radius, b.aabb_min, b.aabb_max) = (a.center, a.radius, a.aabb_min, a.aabb_max);
+    for (la, lb) in a.lods.iter().zip(&mut b.lods) {
+        for (ma, mb) in la.models.iter().zip(&mut lb.models) {
+            if ma.bounds.len() == mb.bounds.len() {
+                mb.bounds.clone_from(&ma.bounds);
+            }
+        }
+    }
+    // Flags past the twelve that text has are not the writer's business.
+    if let (Some(sa), Some(sb)) = (&a.skeleton, &mut b.skeleton) {
+        for (x, y) in sa.bones.iter().zip(&mut sb.bones) {
+            y.flags &= 0xFFF;
+            if x.name.is_empty() && y.name.is_empty() {
+                y.name = "unnamed".into();
+            }
+        }
+    }
+    difference_by(a, &b, &[])
+}
+
+/// `rank`: where each bone of `a` is in `b` (empty: the same place).
+fn difference_by(a: &OfDrawable, b: &OfDrawable, rank: &[usize]) -> Option<String> {
     if let Some(d) = shaders_difference(a, b) {
         return Some(d);
     }
-    let rank = a.skeleton.as_ref().map(write::bone_ranks).unwrap_or_default();
-    if let Some(d) = skeleton_difference(a, b, &rank) {
+    if let Some(d) = skeleton_difference(a, b, rank) {
         return Some(d);
     }
     if !close_all(&a.center, &b.center)
@@ -148,7 +178,7 @@ pub fn difference(a: &OfDrawable, b: &OfDrawable) -> Option<String> {
     {
         return Some("bounds differ".into());
     }
-    if let Some(d) = lods_difference(a, b, &rank) {
+    if let Some(d) = lods_difference(a, b, rank) {
         return Some(d);
     }
     if a.textures.len() != b.textures.len() {

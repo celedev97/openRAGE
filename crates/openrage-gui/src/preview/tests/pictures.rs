@@ -45,3 +45,39 @@ fn pictures_have_a_large_view() {
     }
     assert!(!is_viewable(&item("a.exe", ItemKind::File)) && !is_viewable(&item("a.txt", ItemKind::File)));
 }
+
+/// The texture of the item called `name` in the open listing, as the viewer would save it.
+fn texture_of(name: &str) -> Option<image::TextureFile> {
+    let i = index_of(name);
+    with_app(|a| {
+        a.selected = Some(i);
+        image::TextureFile::selected(a)
+    })
+}
+
+#[test]
+fn a_texture_of_a_dictionary_is_saved_as_dds_in_its_own_format() {
+    let s = game_folder();
+    install_app(Some(&game_path(&s)));
+    open_listing(&game_path(&s), "common.rpf/textures/test.ytd");
+    let dds = texture_of("alpha").expect("a texture").dds().expect("dds");
+    let read = rage_formats::dds::from_dds("alpha", &dds).expect("a dds file");
+    with_app(|a| {
+        let Some(Location::Textures { dict, .. }) = a.listing.as_ref().map(|l| &l.location) else { panic!("textures") };
+        let game = &dict.textures[0];
+        assert_eq!((read.format, read.levels, &read.data), (game.format, game.levels, &game.data));
+    });
+}
+
+#[test]
+fn a_loose_dds_is_saved_byte_for_byte_and_nothing_else_is_a_texture() {
+    let s = game_folder();
+    let file = b"DDS whatever it holds".to_vec();
+    s.write("game/logo.dds", &file);
+    install_app(Some(&game_path(&s)));
+    open_listing(&game_path(&s), "");
+    assert_eq!(texture_of("logo.dds").expect("a texture").dds(), Ok(file));
+    assert!(texture_of("readme.txt").is_none());
+    open_listing(&game_path(&s), "common.rpf/textures");
+    assert!(texture_of("test.ytd").is_none(), "its preview is an overview of all its textures");
+}

@@ -20,7 +20,7 @@ fn window() -> (AppWindow, SoundWindow, Shared) {
     open(&ui, "common.rpf/sounds.awc");
     let (id, win, state) =
         OPEN.with(|o| o.borrow().last().map(|(i, w, s)| (*i, w.clone_strong(), Rc::clone(s)))).expect("a window");
-    loaded(&win, id, Ok(awc));
+    loaded(&win, id, Ok((awc, Origin::Base)));
     (ui, win, state)
 }
 
@@ -149,4 +149,53 @@ fn toggling_pauses_and_resumes_a_running_sound_and_waits_for_one_still_decoding(
     assert!(!s.output.as_ref().expect("an output").is_playing());
     assert_eq!(s.toggle(), Some(Ok(())));
     assert!(s.output.as_ref().expect("an output").is_playing());
+}
+
+/// The test container with another sound, id 9.
+fn two_sounds() -> Arc<Awc> {
+    let new = Pcm { sample_rate: 8000, channels: 1, samples: vec![1; 8000] };
+    let data = awc().with_sounds(&[rage_formats::awc::NewSound::new(9, &new)], rage_formats::awc::Order::Kept);
+    Arc::new(Awc::parse(data.expect("written"), None).expect("parses"))
+}
+
+#[test]
+fn a_changed_container_is_listed_again_and_an_unchanged_one_plays_on() {
+    let (_ui, win, state) = window();
+    let id = state.borrow().id;
+    win.invoke_play_track(0);
+    let same = state.borrow().awc.clone().expect("read");
+    reloaded(&win, id, Ok((same, Origin::Base)));
+    assert_eq!(win.get_current(), 0, "nothing changed");
+    reloaded(&win, id, Ok((two_sounds(), Origin::Mods)));
+    assert_eq!((win.get_tracks().row_count(), win.get_current(), win.get_picked()), (2, -1, 0));
+    assert_eq!(state.borrow().origin, Some(Origin::Mods));
+    // A track deleted from the end: the picked row stays within the list.
+    win.set_picked(1);
+    reloaded(&win, id, Ok((awc(), Origin::Mods)));
+    assert_eq!((win.get_tracks().row_count(), win.get_picked()), (1, 0));
+    reloaded(&win, id, Err("gone".into()));
+    assert_eq!(win.get_status(), "Cannot read the container again: gone");
+}
+
+#[test]
+fn deleting_a_track_asks_to_unlock_editing_first() {
+    let (ui, win, _state) = window();
+    assert_eq!(win.get_locked(), 0);
+    win.invoke_edit("delete".into());
+    assert!(ui.get_unlock_visible());
+    assert!(win.get_status().contains("Editing is locked"), "{}", win.get_status());
+}
+
+#[test]
+fn a_stream_cannot_be_edited() {
+    let (ui, win, state) = window();
+    let mut stream = (*awc()).clone();
+    stream.stream_format = Some(rage_formats::awc::StreamFormat { block_count: 1, block_size: 1, channels: 2 });
+    let id = state.borrow().id;
+    reloaded(&win, id, Ok((two_sounds(), Origin::Base)));
+    stream.data.push(0);
+    reloaded(&win, id, Ok((Arc::new(stream), Origin::Base)));
+    assert_eq!(win.get_locked(), 1);
+    win.invoke_edit("delete".into());
+    assert!(!ui.get_unlock_visible());
 }

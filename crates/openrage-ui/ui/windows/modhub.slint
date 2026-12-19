@@ -3,7 +3,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { AccentButton, CheckBox, Reveal } from "../widgets.slint";
+import { AccentButton, Button, CheckBox, Reveal } from "../widgets.slint";
 
 component HubCard inherits Rectangle {
     in property <image> icon;
@@ -11,6 +11,10 @@ component HubCard inherits Rectangle {
     in property <string> description;
     in property <string> action;
     in property <bool> enabled: true;
+    // A second action, and whether it can run now.
+    in property <string> second;
+    in property <bool> second-enabled: true;
+    callback second-clicked();
     // A small label next to the title, e.g. "Coming soon".
     in property <string> badge;
     callback clicked();
@@ -73,10 +77,16 @@ component HubCard inherits Rectangle {
         }
         if root.action != "": HorizontalLayout {
             alignment: start;
+            spacing: Theme.space-s;
             AccentButton {
                 text: root.action;
                 enabled: root.enabled;
                 clicked => { root.clicked(); }
+            }
+            if root.second != "": Button {
+                text: root.second;
+                enabled: root.second-enabled;
+                clicked => { root.second-clicked(); }
             }
         }
     }
@@ -88,6 +98,11 @@ export component ModHubView inherits Reveal {
     in property <bool> asi-available;
     in property <bool> mods-available;
     in-out property <bool> mods-overlay;
+    in property <string> overlay-folder: "mods";
+    // Changes go into the game's own files (GTA IV, when chosen).
+    in property <bool> write-in-game;
+    callback show-changes();
+    callback show-history();
     callback install-oiv();
     callback create-oiv();
     callback new-dlc-pack();
@@ -107,7 +122,9 @@ export component ModHubView inherits Reveal {
                     font-weight: 700;
                 }
                 Text {
-                    text: @tr("Install, create and manage mods. Everything goes into the mods folder; the game files stay as they are.");
+                    text: root.write-in-game
+                        ? @tr("Install, create and manage mods. Changes are written into the game files; their originals are kept.")
+                        : @tr("Install, create and manage mods. Changes to game archives go into the {} folder.", root.overlay-folder);
                     wrap: word-wrap;
                     color: Theme.text-muted;
                 }
@@ -130,7 +147,7 @@ export component ModHubView inherits Reveal {
                         image-rendering: smooth;
                     }
                     CheckBox {
-                        text: @tr("Show the files of the mods folder in place of the game's");
+                        text: @tr("Preview with mods: show the files of the {} folder (only changes this view)", root.overlay-folder);
                         checked <=> root.mods-overlay;
                         toggled => { root.overlay-toggled(self.checked); }
                     }
@@ -142,15 +159,15 @@ export component ModHubView inherits Reveal {
                     HubCard {
                         icon: @image-url("../icons/package.svg");
                         title: @tr("OIV packages");
-                        description: @tr("Install a mod package (.oiv) as OpenIV does, with a preview of every change.");
+                        description: @tr("Use this when you downloaded a mod as an .oiv file. You see every change before it is installed. GTA V only.");
                         action: @tr("Install package (.oiv)…");
-                        enabled: !root.busy;
+                        enabled: !root.busy && root.asi-available;
                         clicked => { root.install-oiv(); }
                     }
                     HubCard {
                         icon: @image-url("../icons/export.svg");
                         title: @tr("Create a package");
-                        description: @tr("Pack your own changes as an .oiv package for others.");
+                        description: @tr("Use this to share what you changed: it packs your changes into one .oiv file.");
                         action: @tr("Create OIV package…");
                         enabled: !root.busy;
                         clicked => { root.create-oiv(); }
@@ -160,7 +177,7 @@ export component ModHubView inherits Reveal {
                     HubCard {
                         icon: @image-url("../icons/archive.svg");
                         title: @tr("DLC packs");
-                        description: @tr("Start a DLC pack of your own and add it to the game's list.");
+                        description: @tr("Use this to add vehicles or other new content without replacing game files. For GTA V.");
                         action: @tr("New DLC pack…");
                         enabled: !root.busy;
                         clicked => { root.new-dlc-pack(); }
@@ -168,10 +185,23 @@ export component ModHubView inherits Reveal {
                     HubCard {
                         icon: @image-url("../icons/settings.svg");
                         title: @tr("ASI mods");
-                        description: @tr("Script mods loaded by an ASI loader: turn them on and off.");
+                        description: @tr("Use this for script mods (.asi files): install them and turn them on and off. GTA V only.");
                         action: @tr("ASI mods…");
                         enabled: root.asi-available;
                         clicked => { root.open-asi(); }
+                    }
+                }
+                Row {
+                    HubCard {
+                        colspan: 2;
+                        icon: @image-url("../icons/history.svg");
+                        title: @tr("Your changes");
+                        description: @tr("See what your mods change compared to the game, or undo what was done here.");
+                        action: @tr("Compare mods");
+                        enabled: root.mods-available;
+                        second: @tr("History");
+                        clicked => { root.show-changes(); }
+                        second-clicked => { root.show-history(); }
                     }
                 }
                 Row {

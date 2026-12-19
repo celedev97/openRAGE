@@ -102,9 +102,9 @@ fn the_list_has_a_line_per_heading_and_per_row() {
 
 #[test]
 fn the_icon_view_breaks_its_lines_at_every_group() {
-    let lines: Vec<(i32, i32, i32, i32)> =
-        tile_lines(&two_groups(), 5, 2).iter().map(|l| (l.header, l.start, l.count, l.headers_before)).collect();
-    assert_eq!(lines, [(0, -1, 0, 0), (-1, 0, 2, 1), (-1, 2, 1, 1), (1, -1, 0, 1), (2, -1, 0, 2), (-1, 3, 2, 3)]);
+    let lines: Vec<(i32, i32, i32)> =
+        tile_lines(&two_groups(), 5, 2).iter().map(|l| (l.header, l.start, l.count)).collect();
+    assert_eq!(lines, [(0, -1, 0), (-1, 0, 2), (-1, 2, 1), (1, -1, 0), (2, -1, 0), (-1, 3, 2)]);
     assert_eq!(tile_line_of(&two_groups(), 0, 2), 1);
     assert_eq!(tile_line_of(&two_groups(), 2, 2), 2);
     assert_eq!(tile_line_of(&two_groups(), 4, 2), 5);

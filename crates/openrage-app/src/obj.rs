@@ -15,6 +15,7 @@ use rage_formats::ydr_write::{Blend, MAX_VERTICES, NewMaterial, NewMesh, Place, 
 use rage_resource::Resource;
 use rage_rpf::vfs::Node;
 
+pub mod gta4;
 mod place;
 
 /// Triangles of one material.
@@ -792,6 +793,7 @@ impl<'a> Fitter<'a> {
             indices: m.indices,
             bones,
             blend,
+            ..Default::default()
         })
     }
 }
@@ -836,8 +838,8 @@ pub struct Imported {
     pub levels: usize,
 }
 
-/// The places of the model at `vpath` (a `.ydr`, `.yft` or `.ydd` of GTA V
-/// Enhanced) parts can go to ([`targets`]).
+/// The places of the model at `vpath` (a `.ydr`, `.yft` or `.ydd` of GTA V)
+/// parts can go to ([`targets`]).
 pub fn targets_of(template: &Resource, vpath: &str, drawable: Option<&str>) -> Result<(Vec<Target>, Option<usize>)> {
     let lower = vpath.to_ascii_lowercase();
     if !lower.ends_with(".ydd") {
@@ -885,7 +887,7 @@ pub fn import(
     let write_parts: Vec<w::Part> = parts
         .iter()
         .zip(&lods)
-        .map(|((place, _, mats), l)| w::Part { place: *place, lods: l, materials: Some(mats) })
+        .map(|((place, _, mats), l)| w::Part { place: *place, lods: l, materials: Some(mats), distances: None })
         .collect();
     let file = w::replace_parts(template, &write_parts, donor.as_ref())?;
     // What the game gets must read back.
@@ -929,7 +931,7 @@ pub fn parts_of(
     Ok(out)
 }
 
-/// An Enhanced drawable with embedded textures (or a texture dictionary),
+/// A drawable with embedded textures (or a texture dictionary),
 /// to lend its texture structure to a model that has none: one next to
 /// `vpath` in its archive, else any in that archive.
 pub fn find_texture_donor(
@@ -1093,12 +1095,18 @@ pub fn split(m: NewMesh) -> Vec<NewMesh> {
         return vec![m];
     }
     let mut out = Vec::new();
-    let mut piece = NewMesh { shader: m.shader, ..Default::default() };
+    let empty = || NewMesh {
+        shader: m.shader,
+        model: m.model,
+        components: m.components.iter().map(|(slot, _)| (*slot, Vec::new())).collect(),
+        ..Default::default()
+    };
+    let mut piece = empty();
     let mut map: HashMap<u32, u32> = HashMap::new();
     for t in m.indices.as_chunks::<3>().0 {
         let new = t.iter().filter(|i| !map.contains_key(i)).count();
         if piece.positions.len() + new > MAX_VERTICES {
-            out.push(std::mem::replace(&mut piece, NewMesh { shader: m.shader, ..Default::default() }));
+            out.push(std::mem::replace(&mut piece, empty()));
             map.clear();
         }
         for &i in t {
@@ -1119,6 +1127,9 @@ pub fn split(m: NewMesh) -> Vec<NewMesh> {
                 }
                 if !m.blend.is_empty() {
                     piece.blend.push(m.blend[i as usize]);
+                }
+                for ((_, to), (_, from)) in piece.components.iter_mut().zip(&m.components) {
+                    to.push(from[i as usize]);
                 }
                 k
             });

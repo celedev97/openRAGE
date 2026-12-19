@@ -68,6 +68,19 @@ fn texture_key(d: &rage_formats::ytd::TextureDictionary) -> impl PartialEq {
     v
 }
 
+/// No texture of a written dictionary may cross a page of its resource.
+fn check_pages(file: &[u8], d: &rage_formats::ytd::TextureDictionary) -> Result<(), rage_resource::ResourceError> {
+    let (_, flags) = rage_resource::rsc5_header(file).unwrap_or_default();
+    let pages = rage_resource::rsc5::Pages::graphics(flags);
+    for (t, s) in d.textures.iter().zip(&d.stored) {
+        let at = s.data_ptr.saturating_sub(0x6000_0000) as usize;
+        if !pages.contain(at..at + t.data.len()) {
+            return Err(rage_resource::ResourceError::Format(format!("{} crosses a page", t.name)));
+        }
+    }
+    Ok(())
+}
+
 /// The writer's rebuild must read back to the same textures.
 fn check_texture_rebuild(d: &Gta4Dict, p: &str, s: &mut TextureStats) {
     let Gta4Dict { kind, flags, res, root, dict, model } = d;
@@ -81,9 +94,11 @@ fn check_texture_rebuild(d: &Gta4Dict, p: &str, s: &mut TextureStats) {
                 rage_formats::ytd::parse_gta4_at(&r, *root)
             })
     } else {
-        rage_formats::wtd_write::rebuild(res, *kind, *flags, dict)
-            .and_then(|file| rage_resource::Resource::from_rsc5(&file))
-            .and_then(|r| rage_formats::ytd::parse_gta4(&r))
+        rage_formats::wtd_write::rebuild(res, *kind, *flags, dict).and_then(|file| {
+            let back = rage_formats::ytd::parse_gta4(&rage_resource::Resource::from_rsc5(&file)?)?;
+            check_pages(&file, &back)?;
+            Ok(back)
+        })
     };
     s.identical += same_memory as usize;
     match check {

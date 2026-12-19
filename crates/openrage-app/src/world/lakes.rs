@@ -22,40 +22,87 @@ pub struct Lake {
 }
 
 /// How far above the sea a water must lie to be drawn on its own (the sea is drawn at 0).
-const ABOVE_SEA: f32 = 0.5;
+pub(super) const ABOVE_SEA: f32 = 0.5;
 
-/// The visible waters of `water.xml` that lie above the sea.
-pub fn parse(xml: &str) -> Vec<Lake> {
+/// The shape of a water's rectangle: all of it, or the half of it at one corner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Shape {
+    Whole,
+    SouthWest,
+    NorthWest,
+    NorthEast,
+    SouthEast,
+}
+
+/// A visible water as the game's file has it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Quad {
+    /// West, south, east, north.
+    pub area: [f32; 4],
+    pub height: f32,
+    pub shape: Shape,
+}
+
+/// The visible waters of `water.xml`: the sea, lakes and rivers.
+///
+/// `Type` says the shape: 0 is the whole rectangle, 1 to 4 the triangle with
+/// its right angle in the south-west, north-west, north-east or south-east
+/// (those are the sides that touch the neighbouring rectangles).
+pub(super) fn quads(xml: &str) -> Vec<Quad> {
     let Ok(doc) = roxmltree::Document::parse(xml) else { return Vec::new() };
     let Some(quads) = doc.descendants().find(|n| n.has_tag_name("WaterQuads")) else { return Vec::new() };
-    let value = |item: roxmltree::Node, name: &str| {
-        item.children().find(|c| c.has_tag_name(name)).and_then(|c| c.attribute("value")).map(str::to_owned)
-    };
-    let number = |item, name| value(item, name).and_then(|v| v.parse::<f32>().ok());
     quads
         .children()
         .filter(|c| c.has_tag_name("Item"))
-        .filter(|item| value(*item, "IsInvisible").as_deref() != Some("true"))
-        .filter_map(|item| {
-            let area = [number(item, "minX")?, number(item, "minY")?, number(item, "maxX")?, number(item, "maxY")?];
-            Some(Lake { area, height: number(item, "z")? })
-        })
-        .filter(|l| l.height > ABOVE_SEA && l.area[0] < l.area[2] && l.area[1] < l.area[3])
+        .filter(|item| value(*item, "IsInvisible") != Some("true"))
+        .filter_map(quad)
+        .filter(|q| q.area[0] < q.area[2] && q.area[1] < q.area[3])
         .collect()
 }
 
-/// The game's inland waters, if it has a `water.xml` (GTA V).
-pub fn read(game_dir: &Path, keys: Option<Arc<GtaVKeys>>) -> Vec<Lake> {
-    WATER
-        .iter()
-        .find_map(|vpath| {
-            let (Node::ArchiveFile(rpf, id), _) = rage_mods::resolve(game_dir, vpath, keys.clone()).ok()? else {
-                return None;
-            };
-            String::from_utf8(rpf.read(id).ok()?).ok()
-        })
-        .map(|xml| parse(&xml))
-        .unwrap_or_default()
+/// One water of the file, if its numbers can be read.
+fn quad(item: roxmltree::Node) -> Option<Quad> {
+    let area = [number(item, "minX")?, number(item, "minY")?, number(item, "maxX")?, number(item, "maxY")?];
+    Some(Quad { area, height: number(item, "z")?, shape: Shape::of(value(item, "Type")) })
+}
+
+impl Shape {
+    /// The shape a water's `Type` names.
+    fn of(kind: Option<&str>) -> Shape {
+        match kind {
+            Some("1") => Shape::SouthWest,
+            Some("2") => Shape::NorthWest,
+            Some("3") => Shape::NorthEast,
+            Some("4") => Shape::SouthEast,
+            _ => Shape::Whole,
+        }
+    }
+}
+
+/// The `value` of an item's child of this name.
+fn value<'a>(item: roxmltree::Node<'a, '_>, name: &str) -> Option<&'a str> {
+    item.children().find(|c| c.has_tag_name(name)).and_then(|c| c.attribute("value"))
+}
+
+/// The `value` of an item's child of this name, as a finite number.
+fn number(item: roxmltree::Node, name: &str) -> Option<f32> {
+    value(item, name).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite())
+}
+
+/// The visible waters of `water.xml` that lie above the sea.
+pub fn parse(xml: &str) -> Vec<Lake> {
+    let above = quads(xml).into_iter().filter(|q| q.height > ABOVE_SEA);
+    above.map(|q| Lake { area: q.area, height: q.height }).collect()
+}
+
+/// The game's `water.xml`, if it has one (GTA V).
+pub fn read(game_dir: &Path, keys: Option<Arc<GtaVKeys>>) -> Option<String> {
+    WATER.iter().find_map(|vpath| {
+        let (Node::ArchiveFile(rpf, id), _) = rage_mods::resolve(game_dir, vpath, keys.clone()).ok()? else {
+            return None;
+        };
+        String::from_utf8(rpf.read(id).ok()?).ok()
+    })
 }
 
 /// The waters as one model without textures: each a flat rectangle facing up.

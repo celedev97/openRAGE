@@ -4,7 +4,7 @@ fn put(d: &mut [u8], at: usize, v: u32) {
     d[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-/// A `.wbn` holding a geometry bound: a unit quad and a triangle (fourth index 0, off the plane).
+/// A `.wbn` holding a geometry bound: a unit quad and a triangle (fourth index 0).
 fn wbn() -> Resource {
     let s = 0x5000_0000u32;
     let mut d = vec![0u8; 0x400];
@@ -34,7 +34,7 @@ fn wbn() -> Resource {
     for (k, i) in [0u16, 1, 2, 3].iter().enumerate() {
         d[0x200 + 16 + k * 2..0x200 + 18 + k * 2].copy_from_slice(&i.to_le_bytes());
     }
-    // triangle 1-2-4 (fourth index 0 is off its plane), material 1
+    // triangle 1-2-4 (fourth index 0), material 1
     put(&mut d, 0x220, 1.0f32.to_bits());
     d[0x220 + 12] = 1;
     for (k, i) in [1u16, 2, 4, 0].iter().enumerate() {
@@ -219,6 +219,14 @@ fn a_triangle_whose_first_index_is_zero_counts_once() {
     let res = file_with(|d, b| polyhedron(d, b, kind::GEOMETRY, &verts, &polys, &[1]));
     let (d, stats) = parse_wbn(&res).unwrap();
     assert_eq!((stats.triangles, d.triangle_count()), (1, 1));
+}
+
+#[test]
+fn a_fourth_index_of_zero_is_a_triangle_on_any_plane() {
+    // Vertex 0 lies on the triangle's plane, but is no corner of it.
+    let verts = [[0, 4, 0], [0, 0, 0], [4, 0, 0], [4, 4, 0]];
+    let res = file_with(|d, b| polyhedron(d, b, kind::GEOMETRY, &verts, &[polygon(0, [1, 2, 3, 0])], &[1]));
+    assert_eq!(parse_wbn(&res).unwrap().1.triangles, 1);
 }
 
 #[test]

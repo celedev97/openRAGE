@@ -344,6 +344,24 @@ fn toggling_a_node_expands_and_collapses_its_containers() {
 }
 
 #[test]
+fn children_read_elsewhere_expand_their_node_once() {
+    let s = game_folder();
+    let game = game_path(&s);
+    let mut tree = Tree::build(&game, None, false);
+    let (vpath, depth) = tree.to_expand(1).expect("the archive can be expanded");
+    assert_eq!((vpath.as_str(), depth), ("common.rpf", 1));
+    let children = read_children(&game, &vpath, depth, None, false);
+    assert!(tree.insert_children(&vpath, children.clone()));
+    assert_eq!(tree.nodes.len(), 5);
+    assert_eq!(tree.to_expand(1), None, "expanded already");
+    assert!(!tree.insert_children(&vpath, children), "a second answer is not shown twice");
+    assert!(!tree.insert_children("gone.rpf", Vec::new()));
+    assert!(tree.collapse_if_expanded(1));
+    assert!(!tree.collapse_if_expanded(1));
+    assert_eq!(tree.nodes.len(), 2);
+}
+
+#[test]
 fn revealing_a_path_expands_its_ancestors() {
     let s = game_folder();
     let game = game_path(&s);

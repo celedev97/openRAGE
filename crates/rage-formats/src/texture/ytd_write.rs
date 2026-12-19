@@ -4,7 +4,8 @@
 //! size, depth and mip count), only the pixel data is overwritten and the
 //! resource keeps its exact layout. Any other edit rebuilds the dictionary
 //! from the original structures (used as templates, so fields OpenRAGE does
-//! not interpret are preserved) with a fresh page layout.
+//! not interpret are preserved) with a fresh page layout. (Red Dead
+//! Redemption 2's: [`ytd_rdr2`](crate::ytd_rdr2).)
 
 use rage_resource::builder::{BlockId, Builder, Segment};
 use rage_resource::{Resource, ResourceError};
@@ -60,7 +61,7 @@ pub(crate) fn guess_usage(name: &str) -> u8 {
     }
 }
 
-fn same_shape(a: &Texture, b: &Texture) -> bool {
+pub(crate) fn same_shape(a: &Texture, b: &Texture) -> bool {
     (a.format, a.width, a.height, a.depth, a.levels) == (b.format, b.width, b.height, b.depth, b.levels)
         && a.data.len() == b.data.len()
 }
@@ -74,56 +75,6 @@ pub fn apply(
     edits: &[Edit],
 ) -> Result<EditResult, ResourceError> {
     apply_inner(res, system_flags, graphics_flags, dict, edits, false)
-}
-
-/// Red Dead Redemption 2 (`ytd::parse_rdr2`): replaces textures in place by
-/// ones of the same format, size, depth and mip count, writing their pixels
-/// into the padded layout the game stores. Returns the changed resource
-/// (same pages, same sizes). Adding and removing textures, and other shapes,
-/// are not supported yet.
-pub fn apply_rdr2(res: &Resource, dict: &TextureDictionary, edits: &[Edit]) -> Result<Resource, ResourceError> {
-    if !dict.errors.is_empty() {
-        return Err(bad(format!("dictionary has unreadable textures ({}); refusing to rewrite it", dict.errors[0])));
-    }
-    if dict.layout != crate::ytd::Layout::Rdr2 {
-        return Err(bad("not a Red Dead Redemption 2 dictionary (version 2)"));
-    }
-    let list = res.u64(Resource::ROOT + 0x30)?;
-    let mut out = res.clone();
-    for e in edits {
-        let t = match e {
-            Edit::Set(t) => t,
-            Edit::Remove(n) => {
-                return Err(bad(format!("{n}: removing textures from RDR2 dictionaries is not supported yet")));
-            }
-        };
-        let Some(i) = dict.textures.iter().position(|x| x.name.eq_ignore_ascii_case(&t.name)) else {
-            return Err(bad(format!("{}: adding textures to RDR2 dictionaries is not supported yet", t.name)));
-        };
-        let old = &dict.textures[i];
-        if !same_shape(old, t) {
-            return Err(bad(format!(
-                "{}: RDR2 textures can only be replaced by one of the same format, size and mip count \
-                 ({} {}×{}, {} levels; the new one is {} {}×{}, {} levels)",
-                t.name,
-                old.format.name(),
-                old.width,
-                old.height,
-                old.levels,
-                t.format.name(),
-                t.width,
-                t.height,
-                t.levels
-            )));
-        }
-        let (_, data_ptr, rows) = crate::ytd::rdr2_rows(res, res.u64(list + i as u64 * 8)?)?;
-        let mut from = 0;
-        for (at, len) in rows {
-            out.bytes_mut(data_ptr + at as u64, len)?.copy_from_slice(&t.data[from..from + len]);
-            from += len;
-        }
-    }
-    Ok(out)
 }
 
 /// Rebuilds a dictionary with a fresh layout and no changes (used to verify the writer).
@@ -340,7 +291,7 @@ pub(crate) fn write_fields(layout: Layout, t: &mut [u8], tex: &Texture, is_new: 
             t[0x58..0x5C].copy_from_slice(&code.to_le_bytes());
             t[0x5D] = tex.levels as u8;
         }
-        Layout::Rdr2 => return Err(bad("Red Dead Redemption 2 texture dictionaries cannot be written yet")),
+        Layout::Rdr2 => return Err(bad("Red Dead Redemption 2 dictionaries are written by ytd_rdr2")),
         Layout::Gta4 => return Err(bad("GTA IV texture dictionaries cannot be written yet")),
         Layout::Enhanced => {
             let blocks = gen9_block_count(tex);
@@ -371,8 +322,8 @@ fn gen9_block_count(t: &Texture) -> u32 {
     let depth = t.depth.max(1);
     (0..t.levels)
         .map(|l| {
-            let w = (t.width >> l).max(1);
-            let h = (t.height >> l).max(1);
+            let w = crate::texture::mip_side(t.width, l);
+            let h = crate::texture::mip_side(t.height, l);
             w.div_ceil(per_block) * h.div_ceil(per_block) * depth
         })
         .sum()

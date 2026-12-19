@@ -64,7 +64,7 @@ fn a_missing_file_is_an_error() {
 fn reading_needs_an_open_game() {
     let ui = main_window();
     assert_eq!(read_file(&ui, "a.txt").unwrap_err().to_string(), "no game folder");
-    assert_eq!(read_rdr2_text_table("a.yldb").unwrap_err().to_string(), "no game folder");
+    assert_eq!(read_rdr2_file("a.yldb").unwrap_err().to_string(), "no game folder");
 }
 
 #[test]
@@ -77,15 +77,13 @@ fn reading_through_the_open_game_finds_loose_files() {
 }
 
 #[test]
-fn an_rdr2_text_table_must_be_in_an_rdr2_archive() {
+fn rdr2_files_are_read_as_they_are_outside_an_archive() {
     let dir = Scratch::new("docs-read-rdr2");
     dir.write("a.yldb", b"x");
     main_window();
     game(&dir);
-    assert_eq!(
-        read_rdr2_text_table("a.yldb").unwrap_err().to_string(),
-        "a.yldb is not a file in a Red Dead Redemption 2 archive"
-    );
+    assert_eq!(read_rdr2_file("a.yldb").unwrap(), b"x");
+    assert!(read_rdr2_file("b.yldb").is_err());
 }
 
 #[test]

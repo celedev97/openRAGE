@@ -2,12 +2,38 @@
 
 use crate::*;
 
+/// The games `--use-game` can name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum GameChoice {
+    Gta4,
+    Gta5,
+    Rdr2,
+    Gta6,
+}
+
+impl GameChoice {
+    /// The `rage_core::game::Game::key` of the game.
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::Gta4 => "gta4",
+            Self::Gta5 => "gta5",
+            Self::Rdr2 => "rdr2",
+            Self::Gta6 => "gta6",
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "openrage", version, about = "Open-source explorer for RAGE engine game files")]
 pub(crate) struct Cli {
     /// Game installation directory (remembered after `openrage keys`).
     #[arg(long, global = true, env = "OPENRAGE_GAME_DIR")]
     pub(crate) game: Option<PathBuf>,
+    /// Which game to use when the game folder holds the programs of several (`GTAIV.exe` and
+    /// `GTA5.exe`, say): for the commands that differ by game (`verify`, `map`, `text --import`,
+    /// `xml --set`, `audio`, `keys`). It must be one the folder holds.
+    #[arg(long = "use-game", global = true, value_enum, value_name = "GAME")]
+    pub(crate) as_game: Option<GameChoice>,
 
     /// Print results as JSON instead of text (ls, search, history).
     #[arg(long, global = true)]
@@ -59,8 +85,9 @@ pub(crate) enum Command {
         #[arg(long)]
         expand_archives: bool,
         /// Convert while extracting: `png` or `dds` (texture dictionaries become a folder of
-        /// images), `xml` (metadata), `glb` (models as glTF with their textures), `all` (png, xml and
-        /// glb). Other files are written as they are.
+        /// images), `xml` (metadata), `glb` (models as glTF with their textures), `wav` (audio
+        /// containers as WAV files), `openformats` (GTA V models, texture dictionaries and audio as OpenIV's text
+        /// files), `all` (png, xml, glb and wav). Other files are written as they are.
         #[arg(long = "as", value_name = "FORMAT", default_value = "raw")]
         format: String,
     },
@@ -109,12 +136,15 @@ pub(crate) enum Command {
         #[arg(long, conflicts_with_all = ["textures", "models", "audio", "animations", "meta", "text", "particles", "collisions", "paths", "scripts", "media"])]
         cutscenes: bool,
         /// With --textures: also rebuild every dictionary and check that it reads back identically.
-        /// With --models: write every GTA V Enhanced drawable (.ydr, .yft, .ydd) anew with its own
-        /// meshes and check that it reads back identically.
-        /// With --collisions: write every GTA V Enhanced collision (.ybn, and those of .ydr) anew
-        /// from its own triangles and check that it reads back the same.
-        /// With --meta: convert every PSO file (.ymt, .ymf, .pso, …) to XML and back, and check
-        /// that it comes out byte for byte the same or at least reads back to the same XML.
+        /// With --models: write every GTA V drawable (.ydr, .yft, .ydd) anew with its own
+        /// meshes and check that it reads back identically; GTA IV: every .wdr, .wdd and .wft.
+        /// With --collisions: write every GTA V collision (.ybn, and those of .ydr) anew
+        /// from its own triangles and check that it reads back the same; GTA IV: .wbn, .wbd and .wft.
+        /// With --animations: GTA IV: write every .wad anew, as it is and with every value stored
+        /// anew, and check that it reads back the same.
+        /// With --audio: GTA IV: write every sound file anew and compare the bytes.
+        /// With --meta: convert every metadata file (.ymap, .ytyp, .ymt, .ymf, .pso, …) to XML
+        /// and back, and check that it comes out the same or at least holds the same data.
         /// GTA IV without --textures: rebuild the table of every .rpf package in memory and
         /// check that it matches the stored one byte for byte (nothing is written).
         /// RDR2 without --textures: edit a temporary copy of every archive (top-level ones up to
@@ -123,9 +153,9 @@ pub(crate) enum Command {
         #[arg(long)]
         rebuild: bool,
         /// With --models: write every model (.ydr, .yft, .ydd) and texture dictionary (.ytd) as
-        /// OpenIV openFormats text and read it back, checking that nothing changes; GTA V
-        /// Enhanced drawables and fragments are also imported back onto themselves (meshes
-        /// written anew) and must read back as the original.
+        /// OpenIV openFormats text and read it back, checking that nothing changes; models are
+        /// also imported back onto themselves (meshes written anew) and must hold the same
+        /// detail levels, models and vertices as the original.
         #[arg(long, requires = "models")]
         openformats: bool,
     },
@@ -139,6 +169,44 @@ pub(crate) enum Command {
         /// Print the readable structure (as in the GUI) instead of the XML.
         #[arg(long, conflicts_with = "out")]
         tree: bool,
+        /// RDR2: write this XML file, an edited copy of what `--out` gives, back into the metadata
+        /// file (.ymap, .ytyp, .ymt, .ymf; in lml/replace).
+        #[arg(long, value_name = "XML", conflicts_with_all = ["out", "tree"])]
+        set: Option<PathBuf>,
+    },
+    /// Write a GTA V metadata file (.ymap, .ytyp, .ymt, .ymf, .pso, …) anew from its edited XML
+    /// (`openrage xml PATH -o FILE` gives the XML). Only structures the original file describes
+    /// can be used; fields left out of the XML become zero.
+    ImportXml {
+        /// Virtual path of the file the XML belongs to.
+        path: String,
+        /// The edited XML.
+        file: PathBuf,
+        /// Write the new game file to this file.
+        #[arg(short, long, required_unless_present = "mods")]
+        out: Option<PathBuf>,
+        /// Put the new file into the mods folder in place of the original (can be undone).
+        #[arg(long, conflicts_with = "out")]
+        mods: bool,
+    },
+    /// RDR2: write XML (as `xml` prints it, edited) as a file of its own, for a resource's
+    /// `stream` folder: a .ymap or .ytyp, or a `_manifest.ymf`. The structures come from template
+    /// files, the game's own or yours (a .ytyp with rooms and portals, say): for a .ymap or .ytyp
+    /// the first is the base and the others add the structures it lacks; for a PSO file there is
+    /// one, a stock `_manifest.ymf` (names in it are written as hashes).
+    XmlWrite {
+        /// The XML file.
+        xml: PathBuf,
+        /// Where to write the file.
+        #[arg(short, long)]
+        out: PathBuf,
+        /// A file on disk or a virtual path of the game; at least one (repeat for more).
+        #[arg(short, long, required = true)]
+        template: Vec<String>,
+        /// Store the pages as they are, as an archive editor wants them (default: deflated,
+        /// as in a resource's `stream` folder).
+        #[arg(long)]
+        stored: bool,
     },
     /// Put a map file (.ymap) together: its objects with their models and textures
     /// (builds the world cache on first use).
@@ -260,20 +328,24 @@ pub(crate) enum Command {
         #[arg(long)]
         list: bool,
         /// Instead of only reading files, parse every texture dictionary and decode every texture.
-        #[arg(long)]
+        #[arg(long, group = "rebuildable")]
         textures: bool,
         /// Instead of only reading files, parse every model (.ydr, .yft, .ydd).
         #[arg(long)]
         models: bool,
         /// Instead of only reading files, read every text table (.yldb) and count its strings.
-        #[arg(long, conflicts_with_all = ["textures", "models"])]
+        #[arg(long, group = "rebuildable", conflicts_with_all = ["textures", "models"])]
         text: bool,
         /// Instead of only reading files, convert all metadata (.ymap, .ytyp, .ymt, .ymf) to XML.
-        #[arg(long, conflicts_with_all = ["textures", "models", "text"])]
+        #[arg(long, group = "rebuildable", conflicts_with_all = ["textures", "models", "text"])]
         meta: bool,
         /// With --meta: convert every PSO file to XML and back, and check that it comes out the
-        /// same bytes or at least reads back to the same XML.
-        #[arg(long, requires = "meta")]
+        /// same bytes or at least reads back to the same XML; write every metadata resource
+        /// (.ymap, .ytyp, some .ymt) from its XML, unchanged and edited. With --textures: write every texture
+        /// dictionary in place, anew, and with textures added, removed and resized. With --text:
+        /// write every text table from its text, unchanged and edited. Checks that each reads
+        /// back as written (in memory only).
+        #[arg(long, requires = "rebuildable", conflicts_with = "models")]
         rebuild: bool,
         /// Instead of only reading files, decode every sound of every audio container.
         #[arg(long, conflicts_with_all = ["textures", "models", "text", "meta"])]
@@ -314,19 +386,20 @@ pub(crate) enum Command {
         /// Virtual path of the .ypt or .wpfl.
         path: String,
     },
-    /// Show a text table (.gxt2 as OpenIV .oxt text, .nametable one name per line; GTA IV .gxt) or a GTA IV placement file (.wpl).
+    /// Show a text table (.gxt2 and RDR2 .yldb as OpenIV .oxt text, .nametable one name per line; GTA IV .gxt), or a GTA IV placement file (.wpl), animations (.wad), effect list (.wpfl), path nodes (.nod) or navigation mesh (.wnv).
     Text {
         /// Virtual path of the file.
         path: String,
-        /// Write the text to this file instead of printing it.
+        /// Write the text to this file instead of printing it; with --import: write the changed
+        /// file there and leave the game alone.
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// GTA IV placement file (.wpl): read this edited text and write the file back
-        /// (update folder, or the game files when chosen; undo with `openrage undo`).
-        #[arg(long, value_name = "TEXT", conflicts_with = "out")]
+        /// Read this edited text and write the file back (mods folder; RDR2: lml/replace; GTA IV: update folder,
+        /// or the game files when chosen; undo with `openrage undo`).
+        #[arg(long, value_name = "TEXT")]
         import: Option<PathBuf>,
     },
-    /// Replace the meshes of a GTA V Enhanced drawable (.ydr), fragment (.yft: vehicles, their
+    /// Replace the meshes of a GTA V (or Red Dead Redemption 2) drawable (.ydr), fragment (.yft: vehicles, their
     /// mod parts) or drawable dictionary (.ydd: peds, clothing) with a Wavefront OBJ model. The
     /// model's shaders and textures stay; OBJ materials go to its shaders in order. Vehicles: OBJ
     /// parts named like a bone (`door_dside_f`, `bonnet`) move with it, parts named after the
@@ -334,6 +407,19 @@ pub(crate) enum Command {
     /// named after a drawable (`uppr_000_u`) replace it. Models blended between bones take the
     /// weights of the original's nearest vertex. A collision file (.ybn) gets the OBJ as its
     /// collision.
+    ///
+    /// GTA IV: the same for drawables (.wdr), fragments (.wft) and drawable dictionaries (.wdd).
+    /// What an OBJ has no place for (vertex colours, bone weights) comes from the original's
+    /// nearest vertex. New textures go into a .wdr itself; those of a .wft or .wdd into the
+    /// texture dictionary (.wtd) the model uses. A collision file (.wbn, or one collision of a .wbd:
+    /// --drawable) gets the OBJ as its collision. --collision (.wft): parts of the collision named
+    /// like those of the original (`chassis`, `door_dside_f`) replace them. Not tried in the
+    /// running game yet.
+    ///
+    /// Red Dead Redemption 2: drawables (.ydr) only, written with --out. The OBJ's meshes replace
+    /// the original's, OBJ materials go to its shaders in order (--shader: all on one). The
+    /// drawable keeps its own textures; those of the OBJ are not used. The new vertices of a
+    /// skinned drawable take the bones and weights of the original's nearest vertex.
     ReplaceModel {
         /// The model in the game, e.g. `x64i.rpf/levels/gta5/props/…/prop_x.ydr` or
         /// `x64e.rpf/levels/gta5/vehicles.rpf/adder.yft`.
@@ -360,13 +446,15 @@ pub(crate) enum Command {
         #[arg(long)]
         drawable: Option<String>,
         /// Drawables (.ydr): build the collision from this OBJ model instead of keeping the
-        /// original (OBJ materials named like a collision material, e.g. CONCRETE, get it).
+        /// original (OBJ materials named like a collision material, e.g. CONCRETE, get it). GTA IV
+        /// fragments (.wft): replace the parts of the collision the OBJ's objects are named after.
         #[arg(long, value_name = "OBJ")]
         collision: Option<PathBuf>,
     },
-    /// Export a model or texture dictionary as OpenIV openFormats text files: .ydr → .odr,
-    /// .yft → .oft, .ydd → .odd, .ytd → .otd, with meshes (.mesh), skeletons (.skel) and
-    /// textures (.otx + .dds) in a folder named after the file.
+    /// Export a model, texture dictionary or GTA V audio container as OpenIV openFormats text
+    /// files: .ydr → .odr, .yft → .oft, .ydd → .odd, .ytd → .otd, .awc → .oac, with meshes
+    /// (.mesh), skeletons (.skel), textures (.otx + .dds) or sounds (.wav, .yclip) in a folder
+    /// named after the file.
     ExportOpenformats {
         /// The file in the game, e.g. `x64i.rpf/levels/gta5/props/…/prop_x.ydr`.
         path: String,
@@ -374,9 +462,9 @@ pub(crate) enum Command {
         #[arg(short, long, default_value = ".")]
         out: PathBuf,
     },
-    /// Import openFormats files (.odr, .oft, .otd) onto the game file they belong to: its
+    /// Import openFormats files (.odr, .oft, .odd, .otd) onto the game file they belong to: its
     /// meshes, detail levels and embedded textures (dictionaries: textures) are replaced, its
-    /// shaders, skeleton and physics stay. GTA V Enhanced models; texture dictionaries of both.
+    /// shaders, skeleton and physics stay. GTA V Legacy and Enhanced.
     ImportOpenformats {
         /// The file in the game, e.g. `x64i.rpf/levels/gta5/props/…/prop_x.ydr`.
         path: String,
@@ -430,14 +518,29 @@ pub(crate) enum Command {
         #[arg(long)]
         map: Option<f32>,
     },
-    /// List the sounds of an audio container (.awc) and optionally export them as WAV,
+    /// List the sounds of an audio container (.awc; GTA IV: a sound file in pc/audio/sfx) and
+    /// optionally export them as WAV, give GTA IV's sounds new audio from WAV files,
     /// or describe a GTA V audio data file (.rel): what it holds and its entry types.
     Audio {
-        /// Virtual path of the .awc or .rel file.
+        /// Virtual path of the .awc or .rel file, or GTA IV sound file.
         path: String,
-        /// Export every sound into this folder as .wav (.awc only).
+        /// Export every sound into this folder as .wav (not for .rel files).
         #[arg(short = 'o', long, visible_alias = "out")]
         export: Option<PathBuf>,
+        /// GTA IV: give sounds the audio of this WAV file (repeatable). A bank's sounds are found by
+        /// the file's name (`doors_0a1b2c3d.wav`, as exported, or the sound's name); a streamed
+        /// sound (radio, cutscenes) takes one file. The codec, loops and volumes stay.
+        #[arg(long, value_name = "WAV", group = "replace_any", conflicts_with_all = ["export", "entries", "find", "entry"])]
+        replace: Vec<PathBuf>,
+        /// GTA V streams (music, radio, cutscenes): give a channel the audio of a WAV file, as
+        /// `CHANNEL=FILE.wav` (repeatable; channels count from 0, as `openrage audio` lists them).
+        /// The WAV is mono, 16-bit, at the channel's sample rate and not longer than the channel; a
+        /// shorter one is followed by silence. The other channels stay as they are.
+        #[arg(long, value_name = "CHANNEL=WAV", group = "replace_any", conflicts_with_all = ["export", "entries", "find", "entry"])]
+        replace_channel: Vec<String>,
+        /// With --replace or --replace-channel: write the changed file here and leave the game alone.
+        #[arg(long, value_name = "FILE", requires = "replace_any")]
+        save: Option<PathBuf>,
         /// For a .rel file: list all its entries (name or hash, type, size).
         #[arg(long, conflicts_with = "export")]
         entries: bool,
@@ -556,10 +659,10 @@ pub(crate) enum Command {
     History,
     /// Undo the newest change to the mods folder.
     Undo,
-    /// GTA IV: where changes go, `update` (the update folder, default) or
-    /// `game` (the game's own files, originals kept). Without a value: show it.
+    /// Where changes go: `update` (the game's mods, update or lml/replace folder, default)
+    /// or `game` (the game's own files, originals kept). Without a value: show it.
     WriteTarget { target: Option<String> },
-    /// GTA IV: game files changed in place whose originals are kept.
+    /// Game files changed in place whose originals are kept.
     Originals {
         /// Put the original of this file back (path relative to the game folder).
         #[arg(long, value_name = "PATH")]

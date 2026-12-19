@@ -85,10 +85,21 @@ fn a_damaged_xpath_is_an_error() {
     assert_eq!(select_error("/A/P/I[contains(., two)]"), "expected a quoted string in [contains(., two)]");
 }
 
+/// The text after one command, unchanged when it was skipped.
+fn apply(text: &str, cmd: &XmlCmd) -> Result<String> {
+    apply_all(text, std::slice::from_ref(cmd)).map(|(text, _)| text)
+}
+
 #[test]
-fn a_command_that_selects_nothing_is_an_error() {
-    let error = apply(LIST, &XmlCmd::Remove { xpath: "/A/Q".into() }).unwrap_err();
-    assert_eq!(error.to_string(), "XPath /A/Q selects nothing");
+fn only_an_addition_needs_its_place() {
+    let nothing = || "/A/Q".to_owned();
+    let remove = XmlCmd::Remove { xpath: nothing() };
+    let skipped = [remove, XmlCmd::Replace { xpath: nothing(), content: "<Q/>".into() }];
+    let (text, notes) = apply_all(LIST, &skipped).unwrap();
+    assert_eq!(text, LIST);
+    assert_eq!(notes, ["nothing to replace at /A/Q; skipped", "1 entry to remove not there; nothing to do"]);
+    let add = XmlCmd::Add { xpath: nothing(), append: Append::Last, content: "<I/>".into() };
+    assert_eq!(apply(LIST, &add).unwrap_err().to_string(), "XPath /A/Q selects nothing");
     let error = apply("<A>", &XmlCmd::Remove { xpath: "/A".into() }).unwrap_err();
     assert_eq!(error.to_string(), "the target file is not valid XML");
 }

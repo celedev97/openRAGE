@@ -17,15 +17,16 @@ fn without_a_listing_the_menu_offers_nothing_of_its_own() {
 }
 
 #[test]
-fn only_a_folder_on_disk_is_shown_in_the_file_manager() {
+fn folders_on_disk_and_inside_files_on_disk_are_shown_in_the_file_manager() {
     let disk = listing("x64", Location::Disk(PathBuf::from("/games/x64")), Vec::new());
-    assert_eq!(folder_menu(Some(&disk)), FolderMenu { refresh: true, reveal: true });
+    assert_eq!(folder_menu(Some(&disk)), FolderMenu { refresh: true, on_disk: true, reveal: true });
     let pool = listing("x64/textures.ttpf", Location::Disk(PathBuf::from("/games/x64/textures.ttpf")), Vec::new());
-    assert_eq!(folder_menu(Some(&pool)), FolderMenu { refresh: true, reveal: false }, "a texture pool is a file");
+    let in_pool = FolderMenu { refresh: true, on_disk: false, reveal: true };
+    assert_eq!(folder_menu(Some(&pool)), in_pool, "a texture pool is a file: it is shown, not opened");
     let search = listing("", Location::Search { query: "a".into(), summary: String::new() }, Vec::new());
-    assert_eq!(folder_menu(Some(&search)), FolderMenu { refresh: true, reveal: false });
+    assert_eq!(folder_menu(Some(&search)), FolderMenu { refresh: true, on_disk: false, reveal: false });
     let history = listing("", Location::History, Vec::new());
-    assert_eq!(folder_menu(Some(&history)), FolderMenu { refresh: true, reveal: false });
+    assert_eq!(folder_menu(Some(&history)), FolderMenu { refresh: true, on_disk: false, reveal: false });
 }
 
 #[test]
@@ -33,9 +34,10 @@ fn the_window_learns_what_the_menu_offers_with_the_list() {
     let s = game_folder();
     let ui = started(&s);
     navigate_now(&ui, "", true);
-    assert!(ui.get_folder_can_refresh() && ui.get_folder_on_disk());
+    assert!(ui.get_folder_can_refresh() && ui.get_folder_on_disk() && ui.get_folder_can_reveal());
     navigate_now(&ui, "common.rpf", true);
     assert!(ui.get_folder_can_refresh() && !ui.get_folder_on_disk(), "an archive is not a folder on disk");
+    assert!(ui.get_folder_can_reveal(), "the archive itself is on disk");
     assert!(ui.get_archive_mode(), "new folder and import follow the archive mode, like the toolbar");
 }
 

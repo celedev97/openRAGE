@@ -53,7 +53,11 @@ fn extract_goes_on_past_a_missing_path_and_then_fails() {
 fn extract_refuses_an_unknown_format_and_expanding_a_batch() {
     let s = Sandbox::with_game();
     let out = s.run(&["extract", "common.rpf/data", "--as", "jpeg"]).failure();
-    assert!(out.stderr.contains("unknown format \"jpeg\" (one of: raw, png, dds, xml, glb, all)"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("unknown format \"jpeg\" (one of: raw, png, dds, xml, glb, wav, openformats, all)"),
+        "{}",
+        out.stderr
+    );
     let out = s.run(&["extract", "common.rpf/data", "--as", "xml", "--expand-archives"]).failure();
     assert!(out.stderr.contains("--expand-archives works with one path and without --as"), "{}", out.stderr);
 }

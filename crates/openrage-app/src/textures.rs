@@ -10,6 +10,7 @@ use rage_rpf::EntryKind;
 use rage_rpf::vfs::Node;
 
 use crate::install::{Op, apply_at};
+use crate::rdr2;
 
 /// Applies texture edits to the `.ytd` (GTA IV: `.wtd`) at `vpath` (as the
 /// game sees it, i.e. including mods) and writes the result into the mods
@@ -20,17 +21,21 @@ pub fn edit_textures(
     vpath: &str,
     edits: &[Edit],
 ) -> Result<(EditResult, PathBuf)> {
-    let (node, _) = rage_mods::resolve(game_dir, vpath, keys.clone())?;
-    let result = edit_node(node, vpath, edits)?;
+    let result = edited(game_dir, keys.clone(), vpath, edits)?;
     let applied = apply_at(game_dir, keys, vpath, Op::Set(result.file.clone()), &describe(vpath, edits))?;
     Ok((result, applied.path))
 }
 
+/// The dictionary (or model) at `vpath` with `edits`, without writing it.
+pub fn edited(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
+    edit_node(rage_mods::resolve(game_dir, vpath, keys)?.0, vpath, edits)
+}
+
 fn edit_node(node: Node, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
     match node {
-        Node::Rpf8File(rpf, i) => edit_rdr2_packed(rpf, i, vpath, edits),
+        Node::Rpf8File(rpf, i) => rdr2::textures::edit_packed(rpf, i, vpath, edits),
         Node::PlainFile(path) => {
-            edit_rdr2_replaced(&path, edits).and_then(|r| r.with_context(|| not_in_archive(vpath)))
+            rdr2::textures::edit_replaced(&path, edits).and_then(|r| r.with_context(|| not_in_archive(vpath)))
         }
         Node::Gta4File(archive, id) => edit_gta4(archive, id, vpath, edits),
         Node::ArchiveFile(rpf, id) => edit_gta5(rpf, id, vpath, edits),
@@ -40,40 +45,6 @@ fn edit_node(node: Node, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
 
 fn not_in_archive(vpath: &str) -> String {
     format!("{vpath} is not a file inside an archive")
-}
-
-/// The result of rewriting an RDR2 dictionary: `file` is its RSC8 header
-/// followed by the changed pages.
-fn rdr2_result(mut file: Vec<u8>, changed: &rage_resource::Resource, replaced: usize) -> EditResult {
-    file.truncate(16);
-    file.extend(&changed.system);
-    file.extend(&changed.graphics);
-    EditResult { file, in_place: true, replaced, added: 0, removed: 0 }
-}
-
-fn rdr2_rewrite(res: &rage_resource::Resource, edits: &[Edit]) -> Result<rage_resource::Resource> {
-    let dict = rage_formats::ytd::parse_rdr2(res).context("reading the texture dictionary")?;
-    Ok(ytd_write::apply_rdr2(res, &dict, edits)?)
-}
-
-/// RDR2: same-shape replacements, written into the padded layout.
-fn edit_rdr2_packed(rpf: Arc<rage_rpf::Rpf8>, i: usize, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
-    let entry = rpf.entries().and_then(|e| e.get(i)).with_context(|| format!("{vpath} not found"))?.clone();
-    let res = rpf.read_resource(&entry)?;
-    let changed = rdr2_rewrite(&res, edits)?;
-    let file = rpf.resource_file(&entry)?;
-    Ok(rdr2_result(file, &changed, edits.len()))
-}
-
-/// RDR2: a dictionary already replaced in lml/replace (an RSC8 file); `None`
-/// when `path` is not one.
-fn edit_rdr2_replaced(path: &Path, edits: &[Edit]) -> Result<Option<EditResult>> {
-    let Some(res) = std::fs::read(path).ok().as_deref().and_then(rage_rpf::rpf8::parse_resource_file) else {
-        return Ok(None);
-    };
-    let changed = rdr2_rewrite(&res, edits)?;
-    let file = std::fs::read(path)?;
-    Ok(Some(rdr2_result(file, &changed, edits.len())))
 }
 
 /// GTA IV (.wtd): an RSC5 resource inside an image archive.

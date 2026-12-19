@@ -12,6 +12,7 @@ use openrage_app::render::{self, Camera, View};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::fly::Fly;
+use crate::preview::image::TextureFile;
 use crate::{AppWindow, ClipRow, MaterialRow, ModelPreview, PaintChoice, PartRow, ViewerWindow};
 use openrage_app::anim::Binding;
 use rage_formats::clip::ClipDictionary;
@@ -50,7 +51,8 @@ impl AnimState {
 
 pub enum Content {
     Model(Arc<ModelPreview>),
-    Image(slint::Image),
+    /// A picture, and the texture it shows if it is one (that can be saved as DDS too).
+    Image(slint::Image, Option<TextureFile>),
 }
 
 /// What a row of the parts list stands for.
@@ -104,7 +106,7 @@ impl State {
     fn model(&self) -> Option<&Arc<ModelPreview>> {
         match &self.content {
             Content::Model(m) => Some(m),
-            Content::Image(_) => None,
+            Content::Image(..) => None,
         }
     }
 
@@ -172,8 +174,14 @@ const RDR2_MOTION_NOTE: &str = " · RDR2: some motion is approximated";
 /// The side panel's Animation tab (after Details, Parts, Materials and Textures).
 const ANIMATION_TAB: i32 = 4;
 
-/// Opens a viewer; with `animation` (path of a `.ycd`) its first clip plays.
-pub fn open_with(ui: &AppWindow, content: Content, labels: Labels, animation: Option<String>) {
+/// A clip dictionary to play, read before the window opens (a cutscene's takes a while).
+pub struct Animation {
+    pub vpath: String,
+    pub dict: anyhow::Result<ClipDictionary>,
+}
+
+/// Opens a viewer; with `animation` its best fitting clip plays.
+pub fn open_with(ui: &AppWindow, content: Content, labels: Labels, animation: Option<Animation>) {
     open_posed(ui, content, labels, animation, None);
 }
 
@@ -182,7 +190,7 @@ pub fn open_posed(
     ui: &AppWindow,
     content: Content,
     labels: Labels,
-    animation: Option<String>,
+    animation: Option<Animation>,
     rest: Option<Vec<Mat4>>,
 ) {
     let Ok(win) = ViewerWindow::new() else { return };
@@ -193,12 +201,13 @@ pub fn open_posed(
     });
     let entries = match &content {
         Content::Model(m) => part_entries(&m.loaded),
-        Content::Image(_) => Vec::new(),
+        Content::Image(..) => Vec::new(),
     };
     if let Content::Model(m) = &content {
         win.set_software_rendering(crate::gpu::software());
         refresh_lists(&win, m, &entries);
         show_paints(&win, &m.loaded);
+        show_liveries(&win, &m.loaded);
         if let Some(p) = &m.loaded.ped {
             let names: Vec<slint::SharedString> = (0..p.outfits).map(|k| slint::format!("Outfit {k}")).collect();
             win.set_outfits(ModelRc::new(VecModel::from(names)));
@@ -206,6 +215,8 @@ pub fn open_posed(
         }
     }
     win.set_show_grid(crate::with_app(|a| a.cfg.viewer_grid.unwrap_or(true)));
+    win.set_show_info(crate::with_app(|a| a.cfg.viewer_details.unwrap_or(false)));
+    win.on_info_toggled(remember_details);
     let (shading, background) = crate::with_app(|a| (a.cfg.viewer_shading, a.cfg.viewer_background));
     win.set_shading(shading.and_then(|v| i32::try_from(v).ok()).unwrap_or(0));
     win.set_background_index(background.and_then(|v| i32::try_from(v).ok()).unwrap_or(0));
@@ -245,9 +256,11 @@ pub fn open_posed(
     win.on_resized(move || render(&w, &s));
     wire_reset_view(&win, &state);
     wire_exports(ui, &win, &state);
+    wire_export_dds(ui, &win, &state);
     wire_animation(&win, &state);
     wire_options(&win, &state);
     wire_window_close(&win, id);
+    crate::tour::wire_viewer(ui, &win);
 
     start_initial_animation(&win, &state, animation, has_skeleton);
     if win.show().is_ok() {
@@ -267,8 +280,9 @@ fn fill_window(ui: &AppWindow, win: &ViewerWindow, labels: Labels, content: &Con
     win.set_tint(labels.tint);
     win.set_rows(labels.rows);
     win.set_model_mode(matches!(content, Content::Model(_)));
-    if let Content::Image(img) = content {
+    if let Content::Image(img, texture) = content {
         win.set_image(img.clone());
+        win.set_can_export_dds(texture.is_some());
     }
 }
 
@@ -502,7 +516,52 @@ fn set_paint(state: &State, index: i32) {
     }
 }
 
+/// A GTA V vehicle's liveries for the livery list (empty with one or none).
+fn show_liveries(win: &ViewerWindow, model: &openrage_app::models::LoadedModel) {
+    let liveries = &model.liveries;
+    let names: Vec<slint::SharedString> =
+        if liveries.has_choice() { liveries.names.iter().map(|n| n.as_str().into()).collect() } else { Vec::new() };
+    win.set_liveries(ModelRc::new(VecModel::from(names)));
+    win.set_livery_index(liveries.current as i32);
+}
+
+/// The model showing livery `index`: the same model with only the livery
+/// layers' textures swapped (only pictures not decoded yet are decoded);
+/// `None` when that livery is shown already or there is none.
+fn with_livery(m: &ModelPreview, index: i32) -> Option<ModelPreview> {
+    let mut loaded = m.loaded.clone();
+    if !loaded.choose_livery(usize::try_from(index).ok()?) {
+        return None;
+    }
+    let materials = m.materials.retextured(&loaded);
+    let look = m.look.read().ok()?.clone();
+    Some(ModelPreview { loaded, look: std::sync::RwLock::new(look), materials, name: m.name.clone() })
+}
+
+/// Shows livery `index` in the viewer.
+fn set_livery(w: &slint::Weak<ViewerWindow>, state: &SharedState, index: i32) {
+    let Some(win) = w.upgrade() else { return };
+    let preview = match state.borrow().model() {
+        Some(m) => with_livery(m, index),
+        None => return,
+    };
+    let Some(preview) = preview.map(Arc::new) else { return };
+    texture_list::show(&win, &preview);
+    let clip = {
+        let mut st = state.borrow_mut();
+        st.content = Content::Model(preview);
+        st.anim.as_ref().and_then(|a| a.clip)
+    };
+    // The clip is bound to the model it plays on.
+    if let Some(c) = clip {
+        win.invoke_anim_select(c as i32);
+    }
+    render(w, state);
+}
+
 fn wire_materials(ui: &AppWindow, win: &ViewerWindow, state: &SharedState) {
+    let (w, s) = (win.as_weak(), Rc::clone(state));
+    win.on_livery_selected(move |i| set_livery(&w, &s, i));
     let (w, s) = (win.as_weak(), Rc::clone(state));
     let main = ui.as_weak();
     win.on_paint_selected(move |i| {
@@ -577,8 +636,19 @@ fn wire_exports(ui: &AppWindow, win: &ViewerWindow, state: &SharedState) {
     let s = Rc::clone(state);
     let (main, w) = (ui.as_weak(), win.as_weak());
     win.on_save_png(move || {
-        if let (Content::Image(img), Some(win)) = (&s.borrow().content, w.upgrade()) {
+        if let (Content::Image(img, _), Some(win)) = (&s.borrow().content, w.upgrade()) {
             crate::save_png_image(img, win.get_heading().to_string(), main.clone());
+        }
+    });
+}
+
+/// "Export to DDS…" of a window that shows a texture.
+fn wire_export_dds(ui: &AppWindow, win: &ViewerWindow, state: &SharedState) {
+    let s = Rc::clone(state);
+    let (main, w) = (ui.as_weak(), win.as_weak());
+    win.on_save_dds(move || {
+        if let (Content::Image(_, Some(texture)), Some(win)) = (&s.borrow().content, w.upgrade()) {
+            crate::save_dds_texture(texture.clone(), win.get_heading().to_string(), main.clone());
         }
     });
 }
@@ -808,12 +878,15 @@ fn wire_window_close(win: &ViewerWindow, id: u64) {
 
 /// Starts the clip given to [`open_with`], else lists the animations the
 /// game's data links to the model.
-fn start_initial_animation(win: &ViewerWindow, state: &SharedState, animation: Option<String>, has_skeleton: bool) {
-    if let Some(ycd) = animation.filter(|_| has_skeleton) {
+fn start_initial_animation(win: &ViewerWindow, state: &SharedState, animation: Option<Animation>, has_skeleton: bool) {
+    if let Some(Animation { vpath: ycd, dict }) = animation.filter(|_| has_skeleton) {
         let rows = vec![ClipRow { name: ycd.rsplit('/').next().unwrap_or(&ycd).into(), info: ycd.clone().into() }];
         win.set_anim_results(ModelRc::new(VecModel::from(rows)));
-        state.borrow_mut().results = vec![ycd];
-        win.invoke_anim_open(0);
+        state.borrow_mut().results = vec![ycd.clone()];
+        match dict {
+            Ok(dict) => show_clip_dictionary(win, state, &ycd, dict, ""),
+            Err(e) => win.set_anim_status(format!("Cannot read {ycd}: {e:#}").into()),
+        }
         win.invoke_anim_select(best_clip_index(win, state) as i32);
         win.set_panel_tab(ANIMATION_TAB);
     } else if has_skeleton {
@@ -977,7 +1050,7 @@ fn anim_search_rows(win: &ViewerWindow, state: &SharedState, text: &str) {
     let found = if text.contains('/') && (lower.ends_with(".ycd") || crate::model_ui::is_gta6_clips(&lower)) {
         vec![text.to_owned()]
     } else {
-        let gta6 = crate::with_app(|a| a.game_dir.as_deref().is_some_and(openrage_app::detect::is_gta6_dir));
+        let gta6 = crate::current_game(&["gta6"]) == Some(openrage_app::batch::Game::Gta6);
         crate::find_files(text, if gta6 { ".#cd" } else { ".ycd" }, 200)
     };
     let rows: Vec<ClipRow> = found
@@ -1043,6 +1116,19 @@ fn remember_look(shading: i32, background: i32) {
     if let Err(e) = crate::with_app(|a| {
         a.cfg.viewer_shading = u32::try_from(shading).ok();
         a.cfg.viewer_background = u32::try_from(background).ok();
+        a.cfg.save()
+    }) {
+        log::warn!("Could not save the settings: {e}");
+    }
+}
+
+/// Keeps whether the details panel is shown, for the next viewer (only when it changed).
+fn remember_details(on: bool) {
+    if crate::with_app(|a| a.cfg.viewer_details.unwrap_or(false) == on) {
+        return;
+    }
+    if let Err(e) = crate::with_app(|a| {
+        a.cfg.viewer_details = Some(on);
         a.cfg.save()
     }) {
         log::warn!("Could not save the settings: {e}");
@@ -1231,6 +1317,11 @@ pub fn set_theme(mode: i32) {
 #[cfg(debug_assertions)]
 pub fn newest() -> Option<ViewerWindow> {
     OPEN.with(|o| o.borrow().last().map(|(_, w)| w.clone_strong()))
+}
+
+/// Whether an open viewer shows its guided tour.
+pub(crate) fn touring() -> bool {
+    OPEN.with(|o| o.borrow().iter().any(|(_, w)| !w.get_tour().is_empty()))
 }
 
 /// Applies a changed accent color to every open window of this kind.

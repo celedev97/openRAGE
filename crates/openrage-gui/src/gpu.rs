@@ -16,7 +16,7 @@ use openrage_app::models::Look;
 use openrage_app::render::{Camera, Image as Picture};
 
 use crate::grid::LineVertex;
-use rage_formats::drawable::param;
+use rage_formats::drawable::{MaskDecal, param};
 use rage_formats::math;
 use rayon::prelude::*;
 
@@ -208,7 +208,17 @@ struct VsOut {
     // And whether the overlay is a pattern repeated over the ground. Terrain
     // in four layers has how much of its first three show in x, w and y.
     @location(6) shading: vec4<f32>,
+    // GTA V's dirt (see `decal_base`): its colour, and how much of its
+    // picture's red, green and blue is its opacity.
+    @location(7) dirt: vec3<f32>,
+    @location(8) @interpolate(flat) dirt_mask: vec3<f32>,
 };
+
+// Three numbers from 0 to 1 that one carries (`packed`).
+fn unpacked(v: f32) -> vec3<f32> {
+    let n = u32(v);
+    return vec3<f32>(f32(n >> 16u), f32((n >> 8u) & 255u), f32(n & 255u)) / 255.0;
+}
 
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
@@ -234,6 +244,13 @@ fn vs_main(v: VsIn) -> VsOut {
     o.uv1 = v.uv1;
     if (v.shading.g > 0.25 && v.shading.g < 0.75) {
         o.uv1 = world.xy * GROUND_REPEATS;
+    }
+    o.dirt = vec3<f32>(0.0);
+    o.dirt_mask = vec3<f32>(0.0);
+    if (v.shading.g > 0.05 && v.shading.g < 0.12) {
+        o.dirt = unpacked(v.uv1.x);
+        o.dirt_mask = unpacked(v.uv1.y);
+        o.uv1 = vec2<f32>(0.0);
     }
     return o;
 }
@@ -278,7 +295,8 @@ fn terrain_colour(i: VsOut, ux: vec2<f32>, uy: vec2<f32>, look: vec4<f32>, mask:
         w = w * (l + vec4<f32>(0.05));
     }
     let colour = terrain_layers(i, ux, uy, w);
-    if (i.shading.z < 0.98) {
+    // Not GTA V's with a mask, whose mark is below: it has no picture from afar.
+    if (i.shading.z >= 0.95 && i.shading.z < 0.98) {
         return colour * far_tint(i, w);
     }
     return colour;
@@ -592,10 +610,26 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c.rgb, 1.0);
 }
 
+// The colour and opacity of what lies on other things. Two decals of GTA V
+// have a picture that is no colour; a mark in their vertices tells them
+// (`DIRT`, `FAR_SHADOW`). This is what the game's own shaders do.
+fn decal_base(i: VsOut, picture: vec4<f32>) -> vec4<f32> {
+    if (i.shading.z < 0.05 || i.shading.z > 0.22) {
+        return picture;
+    }
+    if (i.shading.z < 0.12) {
+        return vec4<f32>(i.dirt, clamp(dot(picture.rgb, i.dirt_mask), 0.0, 1.0));
+    }
+    // In place of a real shadow, where that is too far away to be drawn; seen from its front.
+    let to_eye = globals.eye.xyz - i.world;
+    let far = clamp((length(to_eye) - {SHADOW_FROM}) / ({SHADOW_WHOLE} - {SHADOW_FROM}), 0.0, 1.0);
+    return vec4<f32>(0.0, 0.0, 0.0, picture.a * select(0.0, far, dot(i.normal, to_eye) > 0.0));
+}
+
 // What lies on other things (road markings, dirt): blended over them.
 @fragment
 fn fs_decal(i: VsOut) -> @location(0) vec4<f32> {
-    let base = textureSample(tex, samp, i.uv);
+    let base = decal_base(i, textureSample(tex, samp, i.uv));
     if (globals.up.w > 0.5 && abs(i.kind - GLASS) < 0.5) {
         // Studio glass: see-through where seen straight on, mirroring towards the edges.
         let v = normalize(globals.eye.xyz - i.world);
@@ -1348,7 +1382,11 @@ fn upload_blocks(gpu: &Gpu, t: &rage_formats::texture::Texture) -> Option<wgpu::
 
 /// The shader, for devices that can skin with this many bones.
 fn shader_source(bones: usize) -> String {
-    SHADER.replace("{BONES}", &bones.to_string()).replace("{LAST_BONE}", &format!("{}u", bones - 1))
+    SHADER
+        .replace("{BONES}", &bones.to_string())
+        .replace("{LAST_BONE}", &format!("{}u", bones - 1))
+        .replace("{SHADOW_FROM}", &format!("{:.1}", MaskDecal::SHADOW_FROM[0]))
+        .replace("{SHADOW_WHOLE}", &format!("{:.1}", MaskDecal::SHADOW_FROM[1]))
 }
 
 /// Where the sea is drawn: a mask over `area` (west, north, 1 / width, 1 / height).
@@ -1536,13 +1574,17 @@ impl Assembly<'_> {
             _ => Ground::No,
         };
         // Vehicle glass is blended over what lies behind it, as decals are.
-        let decal = d.shaders.get(usize::from(mesh.shader)).is_some_and(|s| {
-            rage_formats::shaders::is_decal(s.name_hash) || rage_formats::shaders::is_vehicle_glass(s.name_hash)
+        let mask = shader.and_then(|s| s.decal);
+        let decal = shader.is_some_and(|s| {
+            mask.is_some()
+                || rage_formats::shaders::is_decal(s.name_hash)
+                || rage_formats::shaders::is_vehicle_glass(s.name_hash)
         });
         let mut vertices = placed_vertices(part, mesh, layered, ground, decal);
         if ground == Ground::Layers {
             self.mask_layers(part.drawable, mesh, &mut vertices);
         }
+        mark_decal(mask, mesh, &mut vertices);
         let usable = [has_uv, has_uv1 || (layered && has_uv) || ground != Ground::No, has_uv, has_uv];
         let mut pictures = self.materials.pictures(part.drawable, mesh.shader);
         // The mask of GTA V terrain is read per pixel only when the vertices say how to use it.
@@ -1558,7 +1600,9 @@ impl Assembly<'_> {
                 .material_index(part.drawable, mesh.shader)
                 .and_then(|m| self.model.materials.get(m))
                 .is_some_and(|m| m.textured);
-        if plain && decal {
+        // Without its picture, such a decal has no shape.
+        let shapeless = pictures[0].is_none() && matches!(mask, Some(MaskDecal::Dirt(_) | MaskDecal::FarShadow));
+        if (plain && decal) || shapeless {
             return;
         }
         let mut key = pictures.map(|p| p.map_or(0, |p| Arc::as_ptr(p) as usize));
@@ -1594,6 +1638,34 @@ impl Assembly<'_> {
         for (v, blend) in vertices.iter_mut().zip(&mesh.layer_blend) {
             v.shading = masked_shading(*blend);
         }
+    }
+}
+
+/// The marks of GTA V's dirt and of its shadows seen from afar in the second
+/// value of the shading: below that of ground ([`Ground::Repeated`]).
+const DIRT: u8 = 22;
+const FAR_SHADOW: u8 = 43;
+
+/// Three numbers from 0 to 1 as one, in 255ths (`unpacked` in the shader).
+fn packed(v: [f32; 3]) -> f32 {
+    let [a, b, c] = v.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u32);
+    (a << 16 | b << 8 | c) as f32
+}
+
+/// Marks the vertices of a decal whose picture is no colour. Dirt has its
+/// colour and its mask in place of the second UV set, which it does not use.
+fn mark_decal(decal: Option<MaskDecal>, mesh: &rage_formats::drawable::Mesh, vertices: &mut [Vertex]) {
+    match decal {
+        Some(MaskDecal::Dirt(mask)) => {
+            for (i, v) in vertices.iter_mut().enumerate() {
+                // A mesh without vertex colours is black to the game.
+                let [r, g, b, _] = mesh.colors.get(i).copied().unwrap_or_default();
+                v.uv1 = [packed([r, g, b]), packed(mask)];
+                v.shading[1] = DIRT;
+            }
+        }
+        Some(MaskDecal::FarShadow) => vertices.iter_mut().for_each(|v| v.shading[1] = FAR_SHADOW),
+        Some(MaskDecal::Gloss) | None => {}
     }
 }
 
@@ -2615,12 +2687,23 @@ fn read_pixels(t: &Targets, taken: usize, (w, h): (u32, u32)) -> Option<slint::S
     Some(pixels)
 }
 
-/// Releases all GPU resources. Must run before the program exits: wgpu's own
-/// thread-local state is gone once thread-locals are destroyed.
+/// Releases all GPU resources. Must run before the program exits, see [`ThreadResources`].
 pub fn shutdown() {
     // Waits for an upload from another thread: the driver must not be used while the program ends.
     *ENDED.write().unwrap_or_else(|e| e.into_inner()) = true;
-    let _ = STATE.try_with(|state| state.take());
+    drop(ThreadResources);
+}
+
+/// Releases what this thread keeps on the graphics card when dropped. Every
+/// thread that draws holds one until it is done: left to the thread-local's own
+/// destructor, the buffers go when wgpu's thread-local state may be gone
+/// already, and wgpu panics there, which aborts the program.
+pub struct ThreadResources;
+
+impl Drop for ThreadResources {
+    fn drop(&mut self) {
+        let _ = STATE.try_with(|state| state.take());
+    }
 }
 
 #[cfg(test)]

@@ -208,6 +208,21 @@ fn tangents_carry_the_handedness_in_the_top_bits() {
 fn page_counts_follow_the_segment_sizes() {
     let counts: Vec<u8> = [0, 1, 0x10000, 0x10010, 0x20000, 0x20200, 0xA0000, 0xC81B0].map(page_count).to_vec();
     assert_eq!(counts, [0, 1, 1, 2, 1, 2, 1, 2]);
+    // The barrel: its own segment, and what it becomes with 16 and 10,000 vertices.
+    assert_eq!([131_072, 133_072, 969_424].map(page_count), [1, 2, 2]);
+}
+
+#[test]
+fn a_template_with_several_bones_is_skinned() {
+    let mut t = template(0);
+    assert!(!is_skinned_rdr2(&t).unwrap());
+    t.system[0x300 + SIZES_AT + SLOT_INDICES] = 4;
+    t.system[0x300 + FORMATS_AT + SLOT_INDICES] = FORMAT_RGBA8_UINT;
+    put_u32(&mut t.system[0x300..], SLOT_INDICES * 4, 0x180);
+    // Every vertex bound to the same bone: nothing to warn about.
+    assert!(!is_skinned_rdr2(&t).unwrap());
+    t.system[0x500 + 0x180 + 4] = 1;
+    assert!(is_skinned_rdr2(&t).unwrap());
 }
 
 #[test]

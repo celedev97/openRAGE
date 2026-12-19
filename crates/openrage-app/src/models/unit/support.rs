@@ -15,6 +15,7 @@ pub(super) fn shader(name_hash: u32, textures: &[&str]) -> Shader {
         name_hash,
         textures: textures.iter().map(|t| t.to_string()).collect(),
         samplers: textures.iter().map(|t| (rage_formats::drawable::param::DIFFUSE_TEX, t.to_string())).collect(),
+        ..Default::default()
     }
 }
 

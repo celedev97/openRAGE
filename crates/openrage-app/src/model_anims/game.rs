@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rage_core::game::Game;
 use rage_crypto::GtaVKeys;
 use rage_index::Index;
 use rayon::prelude::*;
@@ -24,13 +25,13 @@ pub struct ModelRef<'a> {
 /// The animations the game in `game_dir` links to a model (slow the first
 /// time for each game: run it off the UI thread).
 pub fn lookup(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, model: ModelRef) -> Linked {
-    if crate::detect::is_rdr2_dir(game_dir) {
-        return rdr2(game_dir, model);
+    // A folder with the programs of several games takes RDR2 first, then GTA IV, then GTA V
+    // (what `game_of` does); one of no known game is read as GTA V.
+    match crate::batch::game_of(game_dir) {
+        Game::Rdr2 => rdr2(game_dir, model),
+        Game::Gta4 | Game::Gta6 => note("OpenRAGE does not read which animations this game links to its models yet."),
+        Game::Gta5(_) => gta5(game_dir, keys, model.vpath),
     }
-    if crate::detect::is_gta6_dir(game_dir) || crate::gta4::is_gta4_dir(game_dir) {
-        return note("OpenRAGE does not read which animations this game links to its models yet.");
-    }
-    gta5(game_dir, keys, model.vpath)
 }
 
 fn note(text: &str) -> Linked {

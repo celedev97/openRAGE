@@ -8,6 +8,7 @@ use rage_formats::drawable::{Drawable, Shader, param};
 use rage_formats::texture::{Format, Texture};
 
 use super::LoadedModel;
+use super::used::Found;
 
 /// The names of the textures a shader shows; terrain also its four layers,
 /// and RDR2's the mask that mixes them.
@@ -64,12 +65,12 @@ fn halved(mut texture: Texture, side: u32) -> Texture {
     texture
 }
 
-/// The texture of this name that models share at the time, or `make`'s.
-fn share(name: &str, side: u32, make: impl FnOnce() -> Texture) -> Arc<Texture> {
-    type Known = HashMap<(String, u32), Weak<Texture>>;
+/// The texture of this name from dictionary `from` that models share at the time, or `make`'s.
+fn share(from: &str, name: &str, side: u32, make: impl FnOnce() -> Texture) -> Arc<Texture> {
+    type Known = HashMap<(String, String, u32), Weak<Texture>>;
     static KNOWN: OnceLock<Mutex<Known>> = OnceLock::new();
     let mut known = KNOWN.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner());
-    let key = (name.to_ascii_lowercase(), side);
+    let key = (from.to_owned(), name.to_ascii_lowercase(), side);
     if let Some(theirs) = known.get(&key).and_then(Weak::upgrade) {
         return theirs;
     }
@@ -90,14 +91,22 @@ impl LoadedModel {
     /// Keeps only the textures the shaders show, at most `side` wide
     /// and high and shared with the other models that were made lean; the
     /// dictionaries they came from are let go of. Textures of the same name
-    /// are taken to be the same.
+    /// from the same dictionary are taken to be the same.
     pub fn make_lean(&mut self, side: u32) {
         let mut names: Vec<&str> = self.drawables.iter().flat_map(|(_, d)| shown(d)).collect();
         names.sort_unstable();
         names.dedup();
         let found = |name: &&str| {
-            let texture = self.drawables.iter().find_map(|(_, d)| self.texture(d, name))?;
-            Some(share(name, side, || smaller(texture, side)))
+            let (texture, place, drawable) =
+                self.drawables.iter().find_map(|(n, d)| self.find_texture(d, name).map(|(t, f)| (t, f, n)))?;
+            // Only what comes from the same dictionary is the same: textures of different
+            // dictionaries share names (`decal_dirt`, `metal_01`) but not their pictures.
+            let from = match place {
+                Found::Added(i) | Found::External(i) => self.external.get(i).map(|(n, _)| n.to_ascii_lowercase()),
+                Found::Embedded => Some(format!("{}#embedded", drawable.to_ascii_lowercase())),
+                Found::Shared => return self.shared_texture(name).cloned(),
+            };
+            Some(share(&from.unwrap_or_default(), name, side, || smaller(texture, side)))
         };
         let shared: Vec<Arc<Texture>> = names.iter().filter_map(found).collect();
         self.external = Vec::new();
@@ -158,10 +167,37 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn models_share_a_texture_of_the_same_name() {
-        let a = share("Lean_Test_Wall", 8, || texture(8, 1));
-        let b = share("lean_test_wall", 8, || texture(4, 1));
+    fn models_share_a_texture_of_the_same_name_from_the_same_dictionary() {
+        let a = share("cs1_01.ytd", "Lean_Test_Wall", 8, || texture(8, 1));
+        let b = share("cs1_01.ytd", "lean_test_wall", 8, || texture(4, 1));
         assert!(Arc::ptr_eq(&a, &b));
-        assert!(!Arc::ptr_eq(&a, &share("lean_test_wall", 4, || texture(4, 1))));
+        assert!(!Arc::ptr_eq(&a, &share("cs1_01.ytd", "lean_test_wall", 4, || texture(4, 1))));
+        let other = share("cs4_02.ytd", "lean_test_wall", 8, || texture(2, 1));
+        assert!(!Arc::ptr_eq(&a, &other), "another dictionary's texture of the same name is another picture");
+    }
+
+    /// A model of one drawable whose shader shows `name`, with `dict`'s textures.
+    fn model_with(dict: &str, name: &str, side: u32) -> LoadedModel {
+        let mut shader = Shader::default();
+        shader.samplers.push((param::DIFFUSE_SAMPLER, name.to_owned()));
+        shader.textures.push(name.to_owned());
+        let drawable = Drawable { name: "d".into(), shaders: vec![shader], ..Drawable::default() };
+        let mut model = LoadedModel::from_drawables(vec![("d".into(), drawable)]);
+        let mut t = texture(side, 1);
+        t.name = name.to_owned();
+        let layout = rage_formats::ytd::Layout::Rdr2;
+        let (textures, errors, root, stored) = (vec![t], Vec::new(), Vec::new(), Vec::new());
+        let dictionary = rage_formats::ytd::TextureDictionary { textures, errors, layout, version: 0, root, stored };
+        model.add_textures(dict.to_owned(), dictionary);
+        model
+    }
+
+    #[test]
+    fn lean_models_keep_their_own_dictionarys_picture_of_a_common_name() {
+        let (mut a, mut b) = (model_with("lean_a.ytd", "lean_common", 4), model_with("lean_b.ytd", "lean_common", 2));
+        a.make_lean(64);
+        b.make_lean(64);
+        let side = |m: &LoadedModel| m.drawables.iter().find_map(|(_, d)| m.texture(d, "lean_common")).map(|t| t.width);
+        assert_eq!((side(&a), side(&b)), (Some(4), Some(2)));
     }
 }

@@ -12,7 +12,12 @@ fn writes_valid_glb_structure() {
             shader: 0,
             ..Default::default()
         }],
-        shaders: vec![Shader { name_hash: 1, textures: vec!["body".into()], samplers: Vec::new() }],
+        shaders: vec![Shader {
+            name_hash: 1,
+            textures: vec!["body".into()],
+            samplers: Vec::new(),
+            ..Default::default()
+        }],
         ..Default::default()
     };
     let glb = write_glb(&d, "tri", &|_| None);
@@ -99,6 +104,7 @@ pub(super) fn shader(textures: &[(u32, &str)]) -> Shader {
         name_hash: 1,
         textures: textures.iter().map(|(_, n)| n.to_string()).collect(),
         samplers: textures.iter().map(|(h, n)| (*h, n.to_string())).collect(),
+        ..Default::default()
     }
 }
 
@@ -455,4 +461,30 @@ fn the_container_pads_its_json_with_spaces() {
     let empty = glb_container(b"", &[]);
     assert_eq!(empty.len(), 28);
     assert_eq!(u32::from_le_bytes(empty[8..12].try_into().unwrap()), 28);
+}
+
+#[test]
+fn dirt_is_exported_as_its_vertices_colour_with_the_channel_of_its_mask_as_alpha() {
+    let dirt = |mask| Shader { decal: Some(MaskDecal::Dirt(mask)), ..shader(&[(param::DIFFUSE_TEX, "grime")]) };
+    let mesh = |shader| Mesh { colors: vec![[0.0, 0.0, 0.0, 0.5]; 3], ..triangle_mesh(shader) };
+    let shaders = vec![dirt([1.0, 0.0, 0.0]), dirt([0.0, 1.0, 0.0]), shader(&[(param::DIFFUSE_TEX, "grime")])];
+    let grime = rgba_texture("grime");
+    let d = single(vec![mesh(0), mesh(1), mesh(2)], shaders);
+    let (json, _) = split(&write_glb(&d, "floor", &|_| Some(&grime)));
+    assert_eq!(json.matches("\"alphaMode\":\"BLEND\"").count(), 2, "{json}");
+    assert_eq!(json.matches("\"mimeType\":\"image/png\"").count(), 3, "one picture per mask, and the colours: {json}");
+    assert!(json.contains("\"name\":\"grime_dirt_1_0_0\"") && json.contains("\"name\":\"grime_dirt_0_1_0\""));
+    assert_eq!((json.matches("\"COLOR_0\"").count(), json.matches(VERTEX_DATA).count()), (2, 1), "{json}");
+}
+
+#[test]
+fn dirt_without_its_picture_and_shadows_for_afar_are_not_exported() {
+    let of = |decal| Shader { decal: Some(decal), ..shader(&[(param::DIFFUSE_TEX, "grime")]) };
+    let d = single(vec![triangle_mesh(0), triangle_mesh(1)], vec![of(MaskDecal::Dirt([1.0; 3])), shader(&[])]);
+    let (json, _) = split(&write_glb(&d, "floor", &|_| None));
+    assert_eq!(json.matches("\"POSITION\"").count(), 1, "{json}");
+    let grime = rgba_texture("grime");
+    let d = single(vec![triangle_mesh(0), triangle_mesh(1)], vec![of(MaskDecal::FarShadow), shader(&[])]);
+    let (json, _) = split(&write_glb(&d, "floor", &|_| Some(&grime)));
+    assert_eq!(json.matches("\"POSITION\"").count(), 1, "{json}");
 }

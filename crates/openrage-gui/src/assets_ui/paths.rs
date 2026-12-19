@@ -4,7 +4,7 @@
 use super::*;
 
 /// Keys of the detail rows that name a file (`Asset::ids`).
-const FILE_KEYS: [&str; 2] = ["model", "meta"];
+const FILE_KEYS: [&str; 3] = ["model", "body", "meta"];
 
 /// The longest place line, in characters, before its middle is left out.
 const PLACE_CHARS: usize = 28;
@@ -14,7 +14,7 @@ pub(super) fn plain_rows(ids: Vec<(String, String)>) -> Vec<(String, String)> {
     ids.into_iter().filter(|(k, _)| !FILE_KEYS.contains(&k.as_str())).collect()
 }
 
-/// The asset's files: the model, the file that defines it.
+/// The asset's files: the model (or the body it shares), the file that defines it.
 pub(super) fn file_rows(v: &Asset) -> Vec<AssetFile> {
     v.ids
         .iter()

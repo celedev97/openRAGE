@@ -28,7 +28,7 @@ pub(super) fn headless() {
 pub(super) fn state(content: Content) -> SharedState {
     let entries = match &content {
         Content::Model(m) => part_entries(&m.loaded),
-        Content::Image(_) => Vec::new(),
+        Content::Image(..) => Vec::new(),
     };
     Rc::new(RefCell::new(State {
         content,
@@ -66,10 +66,10 @@ pub(super) fn harness(content: Content) -> Harness {
 }
 
 pub(super) fn image_harness() -> Harness {
-    harness(Content::Image(slint::Image::default()))
+    harness(Content::Image(slint::Image::default(), None))
 }
 
-fn texture(name: &str) -> Texture {
+pub(super) fn texture(name: &str) -> Texture {
     Texture {
         name: name.into(),
         width: 1,
@@ -90,6 +90,7 @@ pub(super) fn shader(name: &str, textured: bool) -> Shader {
         name_hash: rage_core::hash::joaat(name),
         textures: if textured { vec![texture_name.clone()] } else { Vec::new() },
         samplers: if textured { vec![(param::DIFFUSE_TEX, texture_name)] } else { Vec::new() },
+        ..Default::default()
     }
 }
 

@@ -2,8 +2,9 @@
 
 use super::super::*;
 use crate::util::test_support::*;
+use rage_core::game::Gta5Edition;
 
-const GTA5: GameKind = GameKind { overlay: "mods", rdr2: false, writes_in_game: false };
+const GTA5: GameKind = GameKind { overlay: "mods", game: Game::Gta5(Gta5Edition::Legacy), writes_in_game: false };
 
 fn folder(rel: &str, in_overlay: bool) -> Place {
     Place::Folder { rel: rel.into(), in_overlay }
@@ -92,7 +93,7 @@ fn a_folder_in_the_overlay_folder_is_copied_into_there() {
 
 #[test]
 fn rdr2_has_no_overlay_for_loose_files() {
-    let rdr2 = GameKind { overlay: "lml/replace", rdr2: true, writes_in_game: false };
+    let rdr2 = GameKind { overlay: "lml/replace", game: Game::Rdr2, writes_in_game: false };
     let o = offer(&rdr2, &folder("x64", false), "lml/replace/x64");
     assert_eq!(o.here.target, to_folder(LooseRoot::Game, "x64"));
     assert_eq!(o.mods.target, Err("Red Dead Redemption 2 loads only files of its archives from lml/replace.".into()));
@@ -116,7 +117,7 @@ fn an_archive_copy_in_the_overlay_folder_is_changed_here() {
 
 #[test]
 fn gta_four_writing_into_the_game_changes_its_archive_with_the_original_kept() {
-    let gta4 = GameKind { overlay: "update", rdr2: false, writes_in_game: true };
+    let gta4 = GameKind { overlay: "update", game: Game::Gta4, writes_in_game: true };
     let o = offer(&gta4, &archive("pc/models.img", false), "update/pc/models.img");
     assert_eq!(o.here, Choice { shown: "pc/models.img".into(), target: to_game_archive("pc/models.img") });
     assert_eq!(

@@ -38,6 +38,7 @@ use rage_resource::{Resource, ResourceError};
 use crate::ytd::{self, TextureDictionary};
 
 mod read;
+pub mod text;
 use read::{RuleIndex, read_effects, read_models, read_rules, read_textures};
 
 /// Resource type of the effect lists cutscenes use (`gta_core`, the episodes').
@@ -465,7 +466,7 @@ mod tests {
         }
     }
 
-    fn sample() -> Resource {
+    pub(super) fn sample() -> Resource {
         let mut m = Mem::new();
         // Root: particle rules, emitter rules, effect rules.
         m.dict(0x100, 0x120, 0x1000); // particle rule at 0x1000

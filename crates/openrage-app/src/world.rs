@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use rage_core::game::Game;
 use rage_crypto::GtaVKeys;
 use rage_rpf::Rpf7;
 use rage_rpf::vfs;
@@ -24,11 +25,12 @@ use crate::detect::collect_rpfs;
 mod archetype_textures;
 mod field;
 pub mod lakes;
+pub mod sea;
 pub use archetype_textures::add_archetype_textures;
 mod shared;
-pub use field::{CELL, Field, Levels, NearField, Switches, densest};
+pub use field::{CELL, Field, Levels, NearField, Seen, Sight, Switches, densest};
 
-const CACHE_VERSION: &str = "openrage-world 6";
+const CACHE_VERSION: &str = "openrage-world 8";
 
 /// An object inside an interior, relative to the interior.
 #[derive(Debug, Clone)]
@@ -45,6 +47,9 @@ pub struct Archetype {
     /// The drawable dictionary (without `.ydd`) its model is kept in, if
     /// it has no file of its own (most of GTA V's low-detail stand-ins).
     pub drawables: Option<String>,
+    /// A shadow proxy: a plain closed hull around a tunnel or room (or a strip over a gap in its walls)
+    /// that only keeps the light out. The game draws it into shadow maps, never into view.
+    pub shadow_proxy: bool,
     /// For interiors (`CMloArchetypeDef`): the objects inside.
     pub interior: Vec<InteriorObject>,
 }
@@ -100,7 +105,33 @@ fn parse_doc(xml: &str) -> Option<roxmltree::Document<'_>> {
     .ok()
 }
 
+/// The `flags` of an entity or archetype (written as a signed or an unsigned number).
+fn flags(item: roxmltree::Node) -> u32 {
+    child(item, "flags").and_then(|f| f.attribute("value")?.parse::<i64>().ok()).unwrap_or(0) as u32
+}
+
+/// The flag of an archetype that is a [shadow proxy](Archetype::shadow_proxy).
+const SHADOW_PROXY: u32 = 1 << 11;
+
+/// Whether the game never draws this entity (an `Item` of a map file or an
+/// interior) as itself: a copy of a tunnel or room made only to be seen in
+/// reflections, in water or in a mirror, or only to cast its shadow. Such a
+/// copy lies over the walls it stands for, mostly without textures.
+fn never_in_view(e: roxmltree::Node) -> bool {
+    /// Only for shadows, only for reflections, only for those in water.
+    const ELSEWHERE_ONLY: u32 = 1 << 23 | 1 << 25 | 1 << 27;
+    const NOT_IN_REFLECTIONS: u32 = 1 << 24;
+    const MIRROR: u32 = 1 << 29;
+    let flags = flags(e);
+    // Rooms with a mirror give `MIRROR` to what is seen in the mirror as well as in the room (a barber's
+    // walls), always along with `NOT_IN_REFLECTIONS`; what is there for the mirror only has it alone.
+    flags & ELSEWHERE_ONLY != 0 || flags & (MIRROR | NOT_IN_REFLECTIONS) == MIRROR
+}
+
 /// Archetypes of one `.ytyp`.
+///
+/// The hulls that only cast shadows are known by their archetype alone: most of their entities have
+/// the flags of any other object.
 fn read_ytyp(xml: &str) -> Vec<(String, Archetype)> {
     let Some(doc) = parse_doc(xml) else { return Vec::new() };
     let Some(list) = child(doc.root_element(), "archetypes") else { return Vec::new() };
@@ -110,6 +141,7 @@ fn read_ytyp(xml: &str) -> Vec<(String, Archetype)> {
         let mut a = Archetype {
             textures: text(item, "textureDictionary"),
             drawables: text(item, "drawableDictionary"),
+            shadow_proxy: flags(item) & SHADOW_PROXY != 0,
             interior: Vec::new(),
         };
         if item.attribute("type") == Some("CMloArchetypeDef") {
@@ -129,6 +161,9 @@ fn read_ytyp(xml: &str) -> Vec<(String, Archetype)> {
                 ) else {
                     continue;
                 };
+                if never_in_view(e) {
+                    continue;
+                }
                 a.interior.push(InteriorObject { archetype: arch, position: p, rotation: r });
             }
         }
@@ -257,6 +292,15 @@ fn cache_header(index_changed: Option<i64>) -> String {
 }
 
 fn save(world: &World, path: &Path, index_changed: Option<i64>) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, cache_text(world, index_changed))?;
+    Ok(())
+}
+
+/// The cache file's text for `world`.
+fn cache_text(world: &World, index_changed: Option<i64>) -> String {
     let mut s = cache_header(index_changed);
     s.push('\n');
     for (p, lo, hi) in &world.maps {
@@ -265,6 +309,9 @@ fn save(world: &World, path: &Path, index_changed: Option<i64>) -> Result<()> {
     for (name, a) in &world.archetypes {
         let (txd, ydd) = (a.textures.as_deref().unwrap_or(""), a.drawables.as_deref().unwrap_or(""));
         s.push_str(&format!("A\t{name}\t{txd}\t{ydd}\n"));
+        if a.shadow_proxy {
+            s.push_str(&format!("S\t{name}\n"));
+        }
         for o in &a.interior {
             let (p, r) = (o.position, o.rotation);
             s.push_str(&format!(
@@ -279,11 +326,7 @@ fn save(world: &World, path: &Path, index_changed: Option<i64>) -> Result<()> {
     for (child, parent) in &world.parents {
         s.push_str(&format!("P\t{child}\t{parent}\n"));
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, s)?;
-    Ok(())
+    s
 }
 
 fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
@@ -294,7 +337,11 @@ fn floats<const N: usize>(s: &str) -> Option<[f32; N]> {
 /// The cached world; `index_changed`: only if it is that of the archives as
 /// they are now (`None`: as old as it may be).
 fn load_cache(path: &Path, index_changed: Option<Option<i64>>) -> Option<World> {
-    let text = std::fs::read_to_string(path).ok()?;
+    read_cache(&std::fs::read_to_string(path).ok()?, index_changed)
+}
+
+/// The world in a cache file's text; as [`load_cache`].
+fn read_cache(text: &str, index_changed: Option<Option<i64>>) -> Option<World> {
     let mut lines = text.lines();
     let header = lines.next()?;
     if index_changed.is_some_and(|changed| header != cache_header(changed)) {
@@ -317,6 +364,7 @@ fn read_cache_line(w: &mut World, line: &str) -> Option<()> {
             a.textures = (!txd.is_empty()).then(|| (*txd).to_owned());
             a.drawables = (!ydd.is_empty()).then(|| (*ydd).to_owned());
         }
+        ["S", name] => w.archetypes.entry((*name).to_owned()).or_default().shadow_proxy = true,
         ["I", vpath] => w.with_interiors.push((*vpath).to_owned()),
         ["P", child, parent] => {
             w.parents.insert((*child).to_owned(), (*parent).to_owned());
@@ -333,19 +381,28 @@ fn read_cache_line(w: &mut World, line: &str) -> Option<()> {
 /// The world, from the cache or read from the game (and cached). The cache is
 /// rebuilt when the indexed archives changed.
 pub fn load(game_dir: &Path, keys: Option<Arc<GtaVKeys>>) -> Result<World> {
+    // The index as it was before reading: one that is built meanwhile does
+    // not give the world read with fewer names its stamp.
+    let before = index_state(game_dir);
     if let Some(w) = from_cache(game_dir) {
         return Ok(w);
     }
     let path = cache_path(game_dir).context("no cache directory")?;
-    let world = if crate::detect::is_rdr2_dir(game_dir) { build_listed(game_dir)? } else { build(game_dir, keys)? };
-    let _ = save(&world, &path, index_changed(game_dir));
+    let world = if crate::detect::game_of(game_dir, &["rdr2"]) == Some(Game::Rdr2) {
+        build_listed(game_dir)?
+    } else {
+        build(game_dir, keys)?
+    };
+    if let Some(changed) = before.stamp_until(index_state(game_dir)) {
+        let _ = save(&world, &path, changed);
+    }
     Ok(world)
 }
 
 /// The world as read before, if its cache is still that of the game's archives.
 fn from_cache(game_dir: &Path) -> Option<World> {
     register_names(game_dir);
-    load_cache(&cache_path(game_dir)?, Some(index_changed(game_dir)))
+    load_cache(&cache_path(game_dir)?, Some(index_state(game_dir).cache_stamp()?))
 }
 
 /// The world as read last, however old: for what changes seldom, like which
@@ -355,22 +412,76 @@ fn last_read(game_dir: &Path) -> Option<World> {
     load_cache(&cache_path(game_dir)?, None)
 }
 
-fn register_names(game_dir: &Path) {
-    // Archetype names are hashes in the files; the index knows the names.
-    if rage_formats::names::registered() == 0
-        && let Some(index) = crate::index_path(game_dir).filter(|p| p.exists())
-        && let Ok(names) = rage_index::Index::open(&index).and_then(|i| i.known_names())
-    {
-        rage_formats::names::register(names);
+/// How far the search index is, as far as the world's cache is concerned.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum IndexState {
+    /// There is none.
+    Missing,
+    /// Its first update has not run to its end: it knows only some names.
+    Building,
+    /// Built; when the game's archives last changed as it saw them.
+    Built(Option<i64>),
+}
+
+impl IndexState {
+    /// What a cache made now is stamped with; `None`: none is made or used,
+    /// for the names the world was read with grow until the index is built.
+    /// Without an index the stamp is that of none, which a built one replaces.
+    fn cache_stamp(self) -> Option<Option<i64>> {
+        match self {
+            IndexState::Missing => Some(None),
+            IndexState::Building => None,
+            IndexState::Built(changed) => Some(changed),
+        }
+    }
+
+    /// The stamp of a world read from when the index was in this state until
+    /// it was in state `after`: none if it changed meanwhile.
+    fn stamp_until(self, after: IndexState) -> Option<Option<i64>> {
+        if self == after { self.cache_stamp() } else { None }
     }
 }
 
-/// When the game's archives last changed as the index saw them (not each
-/// time the index merely checked them: building reads every map file).
-fn index_changed(game_dir: &Path) -> Option<i64> {
-    crate::index_path(game_dir)
-        .filter(|p| p.exists())
-        .and_then(|p| rage_index::Index::open(&p).ok()?.changed_at().ok().flatten())
+fn index_state(game_dir: &Path) -> IndexState {
+    let index = crate::index_path(game_dir).filter(|p| p.exists());
+    match index.map(|p| rage_index::Index::open(&p)) {
+        Some(Ok(index)) => index_state_of(&index),
+        _ => IndexState::Missing,
+    }
+}
+
+fn index_state_of(index: &rage_index::Index) -> IndexState {
+    // When the archives last changed, not each time the index merely checked
+    // them: building reads every map file.
+    match index.is_complete() {
+        Ok(true) => IndexState::Built(index.changed_at().ok().flatten()),
+        _ => IndexState::Building,
+    }
+}
+
+/// The index and its state when its names were last made known.
+static NAMES_FROM: std::sync::Mutex<Option<(PathBuf, IndexState)>> = std::sync::Mutex::new(None);
+
+fn register_names(game_dir: &Path) {
+    // Archetype names are hashes in the files; the index knows the names.
+    if let Some(Ok(index)) = crate::index_path(game_dir).filter(|p| p.exists()).map(|p| rage_index::Index::open(&p)) {
+        register_names_from(&index);
+    }
+}
+
+/// Makes the names `index` knows known, unless they are already: from this
+/// index as it is now. Names made known otherwise do not count, and an index
+/// still being built gains names, so they are read from it each time.
+fn register_names_from(index: &rage_index::Index) {
+    let now = (index.path().to_owned(), index_state_of(index));
+    let mut from = NAMES_FROM.lock().unwrap_or_else(|e| e.into_inner());
+    if now.1 != IndexState::Building && from.as_ref() == Some(&now) {
+        return;
+    }
+    if let Ok(names) = index.known_names() {
+        rage_formats::names::register(names);
+        *from = Some(now);
+    }
 }
 
 /// Entities placed within `radius` of `center` (high-detail ones; interiors
@@ -456,9 +567,19 @@ impl LodLinks {
     /// The coarser stand-in of `link`: in this file when the place there holds one of the
     /// next level (a file may hold several levels), else in the `parent` file.
     pub fn parent_of<'a>(&'a self, link: &LodLink, parent: Option<&'a LodLinks>) -> Option<&'a LodLink> {
+        let (in_parent, at) = self.parent_place(link, parent)?;
+        if in_parent { parent?.entities.get(at) } else { self.entities.get(at) }
+    }
+
+    /// Where the coarser stand-in of `link` is ([`Self::parent_of`]): whether
+    /// in the `parent` file, and its place among the entities there.
+    pub fn parent_place(&self, link: &LodLink, parent: Option<&LodLinks>) -> Option<(bool, usize)> {
         let at = link.parent?;
-        let next = |l: &&LodLink| l.level == link.level + 1;
-        self.entities.get(at).filter(next).or_else(|| parent?.entities.get(at).filter(next))
+        let next = |l: &LodLink| l.level == link.level + 1;
+        if self.entities.get(at).is_some_and(next) {
+            return Some((false, at));
+        }
+        parent?.entities.get(at).is_some_and(next).then_some((true, at))
     }
 }
 
@@ -596,10 +717,20 @@ fn push_entity(world: &World, e: roxmltree::Node, lod: &EntityLod, out: &mut Vec
     else {
         return;
     };
-    let interior = world.archetypes.get(&arch).map(|a| a.interior.as_slice()).unwrap_or_default();
-    if e.attribute("type") == Some("CMloInstanceDef") || !interior.is_empty() {
-        let place = math::from_trs(p, conjugate(r), [1.0; 3]);
-        out.extend(interior.iter().map(|o| {
+    if never_in_view(e) {
+        return;
+    }
+    let shadow_proxy = |name: &str| find_named(&world.archetypes, name).is_some_and(|(_, a)| a.shadow_proxy);
+    if shadow_proxy(&arch) {
+        return;
+    }
+    let interior = find_named(&world.archetypes, &arch).map(|(_, a)| a.interior.as_slice()).unwrap_or_default();
+    let instance = e.attribute("type") == Some("CMloInstanceDef");
+    if instance || !interior.is_empty() {
+        // Unlike every other entity, the instance of an interior has its rotation stored as it is
+        // (GTA V and RDR2), while the objects inside have theirs inverted.
+        let place = math::from_trs(p, if instance { r } else { conjugate(r) }, [1.0; 3]);
+        out.extend(interior.iter().filter(|o| !shadow_proxy(&o.archetype)).map(|o| {
             let local = math::from_trs(o.position, conjugate(o.rotation), [1.0; 3]);
             lod.entity(Placed { archetype: o.archetype.clone(), transform: math::mul(&place, &local) }, true)
         }));
@@ -675,6 +806,45 @@ pub struct Files {
     pub models: HashMap<String, String>,
     /// `name` (without extension) → path of its `.ytd`.
     pub textures: HashMap<String, String>,
+    /// The names of `textures` by their hash, made when first asked for.
+    texture_hashes: std::sync::OnceLock<HashMap<u32, String>>,
+}
+
+impl Files {
+    /// The texture dictionary `txd` as the files name it, and its path:
+    /// found whether written in another case or by its hash (`hash_…`),
+    /// as archetypes often name theirs.
+    pub fn texture_file(&self, txd: &str) -> Option<(&str, &str)> {
+        if let Some((name, path)) = find_named(&self.textures, txd) {
+            return Some((name, path));
+        }
+        let hash = hash_of(&txd.to_ascii_lowercase())?;
+        let hashes = self.texture_hashes.get_or_init(|| {
+            self.textures.keys().map(|n| (rage_core::hash::joaat(&n.to_ascii_lowercase()), n.clone())).collect()
+        });
+        let (name, path) = self.textures.get_key_value(hashes.get(&hash)?)?;
+        Some((name, path))
+    }
+}
+
+/// The hash a name written as `hash_…` stands for.
+fn hash_of(name: &str) -> Option<u32> {
+    let hex = name.get(..5).filter(|p| p.eq_ignore_ascii_case("hash_")).and(name.get(5..))?;
+    u32::from_str_radix(hex, 16).ok()
+}
+
+/// The ways the game's files write a name: as it is, in lower case, and by
+/// its hash (`hash_…`, the digits in either case). A name known only by its
+/// hash is written so in some files and in other cases in others.
+fn spellings(name: &str) -> [String; 4] {
+    let lower = name.to_ascii_lowercase();
+    let hash = hash_of(&lower).unwrap_or_else(|| rage_core::hash::joaat(&lower));
+    [name.to_owned(), lower, format!("hash_{hash:08x}"), format!("hash_{hash:08X}")]
+}
+
+/// The entry of `map` for `name` in any of its [`spellings`].
+pub(crate) fn find_named<'a, V>(map: &'a HashMap<String, V>, name: &str) -> Option<(&'a String, &'a V)> {
+    spellings(name).iter().find_map(|n| map.get_key_value(n))
 }
 
 /// The name map files call a file by: one whose name is not known (RDR2:
@@ -716,6 +886,24 @@ pub fn load_models(
     load_placed(world, files, (game_dir, keys, 0), &shown, progress)
 }
 
+/// The models wanted from one file: their names, their members in a dictionary, and where they stand.
+type Wanted<'a> = Vec<(&'a str, Option<u32>, Vec<Mat4>)>;
+
+/// The archetypes of `placed` by the file each model is read from: its own, or the drawable dictionary it is
+/// kept in (read once for all of its members).
+fn wanted_by_file<'a>(world: &World, files: &'a Files, placed: &'a [Placed]) -> Vec<(&'a str, Wanted<'a>)> {
+    let mut by_archetype: HashMap<&str, Vec<Mat4>> = HashMap::new();
+    for p in placed {
+        by_archetype.entry(p.archetype.as_str()).or_default().push(p.transform);
+    }
+    let mut by_file: HashMap<&str, Wanted> = HashMap::new();
+    for (name, transforms) in by_archetype {
+        let Some((vpath, member)) = model_file(world, files, name) else { continue };
+        by_file.entry(vpath).or_default().push((name, member, transforms));
+    }
+    by_file.into_iter().collect()
+}
+
 /// Loads every archetype of `placed` once, with its texture dictionary and,
 /// for what that lacks, the ones above it. `side`: how wide and high the
 /// textures of the dictionaries are kept at most (0: as they are).
@@ -727,25 +915,13 @@ fn load_placed(
     progress: &(dyn Fn(usize, usize) + Sync),
 ) -> Vec<(String, crate::models::LoadedModel, Vec<Mat4>)> {
     let (game_dir, keys, side) = game;
-    let mut by_archetype: HashMap<&str, Vec<Mat4>> = HashMap::new();
-    for p in placed {
-        by_archetype.entry(p.archetype.as_str()).or_default().push(p.transform);
-    }
-    // By the file each model is read from: its own, or the drawable dictionary it is kept in
-    // (read once for all of its members).
-    // By file: the models' names, their members in a dictionary, and where they stand.
-    type Wanted<'a> = Vec<(&'a str, Option<u32>, Vec<Mat4>)>;
-    let mut by_file: HashMap<&str, Wanted> = HashMap::new();
-    for (name, transforms) in by_archetype {
-        let Some((vpath, member)) = model_file(world, files, name) else { continue };
-        by_file.entry(vpath).or_default().push((name, member, transforms));
-    }
-    let list: Vec<(&str, Wanted)> = by_file.into_iter().collect();
+    let list = wanted_by_file(world, files, placed);
     let (total, done) = (list.len(), std::sync::atomic::AtomicUsize::new(0));
     progress(0, total);
     let read = |txd: &str| {
-        let tpath = files.textures.get(txd)?;
-        crate::models::dictionary_at(tpath, side, || shared::read(game_dir, keys.clone(), tpath))
+        let (name, tpath) = files.texture_file(txd)?;
+        let dictionary = crate::models::dictionary_at(tpath, side, || shared::read(game_dir, keys.clone(), tpath))?;
+        Some((name.to_owned(), dictionary))
     };
     list.into_par_iter()
         .flat_map_iter(|(vpath, wanted)| {
@@ -763,7 +939,7 @@ fn load_placed(
                     None => file.take().or_else(|| dictionary.as_deref().cloned()),
                 };
                 let Some(mut model) = model else { continue };
-                let own = world.archetypes.get(name).and_then(|a| a.textures.as_deref());
+                let own = archetype_textures::archetype_dictionary(world, name);
                 shared::add_textures(&mut model, own, &world.parents, &read);
                 out.push((name.to_owned(), model, transforms));
             }
@@ -795,15 +971,13 @@ fn dictionary(
 /// The file an archetype's model is read from, and the hash of its name
 /// there when it is one drawable of a dictionary.
 fn model_file<'a>(world: &World, files: &'a Files, name: &str) -> Option<(&'a str, Option<u32>)> {
-    if let Some(vpath) = files.models.get(name) {
+    if let Some((_, vpath)) = find_named(&files.models, name) {
         return Some((vpath, None));
     }
-    let dictionary = world.archetypes.get(name)?.drawables.as_deref()?;
-    let vpath = files.models.get(dictionary)?;
-    let hash = match name.strip_prefix("hash_") {
-        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-        None => rage_core::hash::joaat(name),
-    };
+    let dictionary = find_named(&world.archetypes, name)?.1.drawables.as_deref()?;
+    let (_, vpath) = find_named(&files.models, dictionary)?;
+    let lower = name.to_ascii_lowercase();
+    let hash = hash_of(&lower).unwrap_or_else(|| rage_core::hash::joaat(&lower));
     Some((vpath, Some(hash)))
 }
 
@@ -832,7 +1006,7 @@ pub fn scene_bounds(
     (lo[0] <= hi[0]).then_some((lo, hi))
 }
 
-/// Map files store entity rotations inverted.
+/// Map files store entity rotations inverted (but not those of interior instances, see [`push_entity`]).
 fn conjugate(q: [f32; 4]) -> [f32; 4] {
     [-q[0], -q[1], -q[2], q[3]]
 }
@@ -850,6 +1024,7 @@ mod tests {
         let int = Archetype {
             textures: None,
             drawables: None,
+            shadow_proxy: false,
             interior: vec![InteriorObject {
                 archetype: "wall_01".into(),
                 position: [1.0, 0.0, 0.0],

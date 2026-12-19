@@ -106,6 +106,17 @@ fn a_bad_texture_pointer_is_an_error_for_that_entry() {
 }
 
 #[test]
+fn a_texture_list_at_the_end_of_the_address_space_is_an_error_per_entry() {
+    // Found by fuzzing: the address of the second entry overflowed a u64.
+    let mut res = dictionary(Layout::Legacy, VERSION_LEGACY, &[Spec::default(), Spec::default()]);
+    res.system[0x30..0x38].copy_from_slice(&(u64::MAX - 4).to_le_bytes());
+    let dict = parse(&res).unwrap();
+    assert!(dict.textures.is_empty());
+    assert_eq!(dict.errors.len(), 2);
+    assert!(parse_at(&res, Resource::ROOT, true).is_ok_and(|d| d.errors.len() == 2));
+}
+
+#[test]
 fn an_implausible_texture_count_is_refused() {
     let mut res = dictionary(Layout::Legacy, VERSION_LEGACY, &[]);
     res.system[0x38..0x3A].copy_from_slice(&5000u16.to_le_bytes());

@@ -14,6 +14,7 @@ pub(crate) fn wire_callbacks(ui: &AppWindow) {
     wire_asi(ui);
     wire_tools(ui);
     wire_settings(ui);
+    crate::tour::wire(ui);
     wire_sound(ui);
     wire_archive(ui);
     wire_mods(ui);
@@ -55,16 +56,7 @@ fn wire_navigation(ui: &AppWindow) {
         })
     });
     let w = ui.as_weak();
-    ui.on_tree_toggle(move |i| {
-        with_ui(&w, |ui| {
-            with_app(|a| {
-                if let Some(dir) = a.game_dir.clone() {
-                    a.tree.toggle(i as usize, &dir, a.keys.clone(), a.overlay);
-                }
-            });
-            refresh_tree(ui, None);
-        })
-    });
+    ui.on_tree_toggle(move |i| with_ui(&w, |ui| toggle_tree_node(ui, i as usize)));
     let w = ui.as_weak();
     ui.on_tree_action(move |i, action| {
         with_ui(&w, |ui| {
@@ -72,6 +64,7 @@ fn wire_navigation(ui: &AppWindow) {
             match action.as_str() {
                 "extract" => navigate_then(ui, &vpath, true, start_extract),
                 "duplicate" => duplicate_ui::duplicate_tree_node(ui, &vpath),
+                "reveal" => reveal_vpath(ui, &vpath, false),
                 a if a == "favourite" || a.starts_with("favourite:") || a == "favourite-pick" => {
                     favourites_ui::add_by_action(ui, openrage_app::favourites::Place::at(&vpath), a)
                 }
@@ -213,6 +206,7 @@ fn open_sound_row(ui: &AppWindow, i: i32) -> bool {
     if ui.get_file_selected() != i {
         with_app(|a| a.play_when_ready = true);
         select_row(ui, i as usize);
+        opens_when_loaded(ui);
     } else {
         stop_sound(ui);
         toggle_sound(ui);
@@ -286,6 +280,7 @@ fn open_video_row(ui: &AppWindow, i: i32) -> bool {
     }
     if ui.get_file_selected() == i && ui.get_preview_loading() && may_be_video(i as usize) {
         with_app(|a| a.play_when_ready = true);
+        opens_when_loaded(ui);
         return true;
     }
     false
@@ -305,25 +300,18 @@ fn open_audio_container_row(ui: &AppWindow, i: i32) -> bool {
     // Still decoding; a container with several has its list by now.
     if ui.get_preview_loading() {
         with_app(|a| a.play_when_ready = true);
+        opens_when_loaded(ui);
         return true;
     }
     false
 }
 
 fn open_clip_dictionary_row(ui: &AppWindow, i: i32) -> bool {
-    if !row_matches(i, is_clip_dictionary) {
+    let Some(vpath) = row_vpath_if(i, |item| is_clip_dictionary(item) && item.mark != Some(Mark::Removed)) else {
         return false;
-    }
+    };
     select_row_if_other(ui, i);
-    if let Some((model, ycd)) = with_app(|a| Some((a.suggestions.first()?.clone(), a.suggest_ycd.clone()))) {
-        open_model_with_animation(ui, model, ycd);
-    } else if with_app(|a| a.suggest_pending) {
-        // Opens once the models are found.
-        with_app(|a| a.play_when_ready = true);
-        ui.set_status("Looking for a model to play the animation on…".into());
-    } else {
-        model_ui::clip_dictionary_without_model(ui);
-    }
+    model_ui::open_clip_dictionary(ui, vpath);
     true
 }
 
@@ -567,6 +555,7 @@ fn wire_settings(ui: &AppWindow) {
         legend::set_accent();
         dlc_pack_ui::set_accent();
         oiv_create_ui::set_accent();
+        oiv_install_ui::set_accent();
     });
     let w = ui.as_weak();
     ui.on_icon_style_chosen(move |colourful| {
@@ -587,6 +576,7 @@ fn wire_settings(ui: &AppWindow) {
         legend::set_accent();
         dlc_pack_ui::set_accent();
         oiv_create_ui::set_accent();
+        oiv_install_ui::set_accent();
     });
     let w = ui.as_weak();
     ui.on_text_scale_chosen(move |scale| {
@@ -607,6 +597,7 @@ fn wire_settings(ui: &AppWindow) {
         legend::set_accent();
         dlc_pack_ui::set_accent();
         oiv_create_ui::set_accent();
+        oiv_install_ui::set_accent();
     });
     let w = ui.as_weak();
     ui.on_reduce_motion_changed(move |on| {
@@ -627,6 +618,7 @@ fn wire_settings(ui: &AppWindow) {
         legend::set_accent();
         dlc_pack_ui::set_accent();
         oiv_create_ui::set_accent();
+        oiv_install_ui::set_accent();
     });
     let w = ui.as_weak();
     ui.on_view_mode_changed(move |mode| {
@@ -659,10 +651,14 @@ fn wire_settings(ui: &AppWindow) {
         legend::set_theme(mode);
         dlc_pack_ui::set_theme(mode);
         oiv_create_ui::set_theme(mode);
+        oiv_install_ui::set_theme(mode);
     });
     let w = ui.as_weak();
     ui.on_edit_mode_changed(move |on| {
         editor::set_editable(on);
+        asi_ui::set_edit_mode(on);
+        dlc_pack_ui::set_edit_mode(on);
+        oiv_install_ui::set_edit_mode(on);
         if let Some(ui) = w.upgrade() {
             history::refresh(&ui);
         }
@@ -713,8 +709,6 @@ fn wire_sound(ui: &AppWindow) {
 
 /// Changing archives and textures, undo and where changes are written.
 pub(crate) fn wire_archive(ui: &AppWindow) {
-    let w = ui.as_weak();
-    ui.on_save_png(move || with_ui(&w, |ui| export_textures(ui, true)));
     let w = ui.as_weak();
     ui.on_archive_import(move || with_ui(&w, |ui| archive_import(ui, None)));
     let w = ui.as_weak();
@@ -836,14 +830,20 @@ fn wire_mods(ui: &AppWindow) {
         with_ui(&w, save_settings);
     });
     let w = ui.as_weak();
+    ui.on_drop_hint_dismiss(move || {
+        with_app(|a| a.cfg.drop_hint_off = Some(true));
+        with_ui(&w, |ui| {
+            ui.set_drop_hint(false);
+            save_settings(ui);
+        });
+    });
+    let w = ui.as_weak();
     ui.on_keep_originals_changed(move |on| {
         with_app(|a| a.cfg.keep_originals = Some(on));
         with_ui(&w, save_settings);
     });
     let w = ui.as_weak();
     ui.on_install_oiv(move || with_ui(&w, pick_package));
-    let w = ui.as_weak();
-    ui.on_oiv_confirm(move || with_ui(&w, install_package));
     let w = ui.as_weak();
     ui.on_uninstall_group(move || with_ui(&w, uninstall_selected_group));
 }
@@ -983,13 +983,27 @@ pub(crate) fn row_action(ui: &AppWindow, row: usize, action: &str) {
         row_plugin_action(ui, row, index);
         return;
     }
+    if let Some(export) = exports::Export::of_action(action) {
+        row_export(ui, row, export);
+        return;
+    }
     match action {
         // The right click itself: `focus_row` above has selected the row.
         "focus" => {}
-        "open" | "open-other" | "play" | "view" | "edit" | "system" | "extract" | "gltf" | "openformats-import"
-        | "png" => row_view_action(ui, row, action),
-        "swf" | "text-export" | "xml-view" | "xml" | "openformats-export" => row_export_action(ui, row, action),
-        "replace" | "rename" | "delete" | "trash" | "uninstall" => row_archive_action(ui, action),
+        "reveal" => {
+            if let Some(vpath) = row_vpath(row) {
+                reveal_vpath(ui, &vpath, false);
+            }
+        }
+        "open" | "open-other" | "play" | "view" | "edit" | "system" | "extract" | "openformats-import" => {
+            row_view_action(ui, row, action)
+        }
+        "xml-view" => {
+            if let Some(vpath) = row_vpath(row) {
+                open_xml_view(ui, vpath);
+            }
+        }
+        "import" | "replace" | "rename" | "delete" | "trash" | "uninstall" => row_archive_action(ui, action),
         _ => row_other_action(ui, row, action),
     }
 }
@@ -1022,7 +1036,9 @@ fn focus_row(ui: &AppWindow, row: usize, action: &str) {
 /// Whether a context-menu action works on all rows selected together (removing textures works on one).
 fn on_selection(ui: &AppWindow, action: &str) -> bool {
     match action {
-        "extract" | "png" | "trash" => true,
+        "extract" | "trash" => true,
+        // The textures selected in an open dictionary; files selected together have the "Export to" menu instead.
+        "export:png" | "export:dds" => ui.get_texture_mode(),
         "delete" => !ui.get_texture_mode(),
         _ => action.starts_with("extract-as:"),
     }
@@ -1058,9 +1074,7 @@ fn row_view_action(ui: &AppWindow, row: usize, action: &str) {
         "view" => open_viewer(ui),
         "edit" | "system" => row_edit_action(ui, row, action),
         "extract" => ui.invoke_extract_selected(),
-        "gltf" => export_gltf_when_loaded(ui),
         "openformats-import" => openformats_ui::import(ui),
-        "png" => ui.invoke_save_png(),
         _ => {}
     }
 }
@@ -1075,32 +1089,69 @@ fn row_edit_action(ui: &AppWindow, row: usize, action: &str) {
     }
 }
 
-fn export_gltf_when_loaded(ui: &AppWindow) {
-    if with_app(|a| a.model.is_some()) {
-        ui.invoke_export_gltf();
-    } else {
-        ui.set_status("The model is still loading.".into());
+/// "Export to …" of the context menu on the file of `row`.
+fn row_export(ui: &AppWindow, row: usize, export: exports::Export) {
+    use exports::Export;
+    let Some(vpath) = row_vpath(row) else { return };
+    match export {
+        Export::Gltf => row_export_gltf(ui, row),
+        Export::OpenFormats => openformats_ui::export(ui, vpath),
+        Export::Xml => export_xml(ui, vpath),
+        Export::Text => export_text_table(ui, vpath),
+        Export::Swf => export_swf(ui, vpath),
+        Export::Png | Export::Dds | Export::Wav => batch_ui::extract_as(ui, export.batch().unwrap_or_default()),
     }
 }
 
-fn row_export_action(ui: &AppWindow, row: usize, action: &str) {
-    let Some(vpath) = row_vpath(row) else { return };
-    match action {
-        "swf" => export_swf(ui, vpath),
-        "text-export" => export_text_table(ui, vpath),
-        "xml" => export_xml(ui, vpath),
-        "xml-view" => open_xml_view(ui, vpath),
-        "openformats-export" => openformats_ui::export(ui, vpath),
-        _ => {}
+/// A model as glTF: as the viewer shows it (parts, livery) once it has loaded there, otherwise converted the way
+/// "Export to" converts the models of a folder. A ped is only ever put together by the viewer.
+fn row_export_gltf(ui: &AppWindow, row: usize) {
+    let (loaded, ped) = with_app(|a| {
+        let item = a.listing.as_ref().and_then(|l| l.items.get(*a.visible.get(row)?));
+        let loaded = item.is_some_and(|i| a.model.as_ref().is_some_and(|m| m.name.eq_ignore_ascii_case(&i.name)));
+        (loaded, item.is_some_and(|i| i.kind == ItemKind::Ped))
+    });
+    if loaded {
+        ui.invoke_export_gltf();
+    } else if ped {
+        ui.set_status("The model is still loading.".into());
+    } else {
+        batch_ui::extract_as(ui, "glb");
+    }
+}
+
+/// "Show in File Explorer": the file or folder on disk that holds `vpath` (for a file inside an archive, the
+/// archive), selected in the system's file manager. With `open_folder`, a folder on disk opens instead.
+pub(crate) fn reveal_vpath(ui: &AppWindow, vpath: &str, open_folder: bool) {
+    let found = with_app(|a| {
+        let game_dir = a.game_dir.as_deref()?;
+        let mods = if a.overlay { rage_mods::mods_dir(game_dir) } else { None };
+        file_manager::disk_path(game_dir, mods.as_deref(), vpath)
+    });
+    let Some(path) = found else {
+        return ui.set_status("This is not on disk or in an archive on disk.".into());
+    };
+    let shown = if open_folder && path.is_dir() { file_manager::open(&path) } else { file_manager::reveal(&path) };
+    if let Err(e) = shown {
+        show_error(ui, e);
     }
 }
 
 fn row_archive_action(ui: &AppWindow, action: &str) {
+    let textures = ui.get_texture_mode();
+    match (action, textures) {
+        ("replace", true) => ui.invoke_texture_replace(),
+        ("delete", true) => ui.invoke_texture_remove(),
+        _ => row_entry_action(ui, action),
+    }
+}
+
+/// The actions on an entry of an archive, a sound of a container or a file on disk.
+fn row_entry_action(ui: &AppWindow, action: &str) {
     match action {
-        "replace" if ui.get_texture_mode() => ui.invoke_texture_replace(),
         "replace" => ui.invoke_archive_replace(),
+        "import" => ui.invoke_archive_import(),
         "rename" => ui.invoke_archive_rename(),
-        "delete" if ui.get_texture_mode() => ui.invoke_texture_remove(),
         "delete" => ui.invoke_archive_delete(),
         "trash" => ui.invoke_trash_selected(),
         "uninstall" => ui.invoke_uninstall_group(),
@@ -1139,15 +1190,22 @@ fn copy_hash(ui: &AppWindow, stem: &str) {
 pub(crate) fn show_in_folder(ui: &AppWindow, v: &str) {
     let folder = browser::parent(v).unwrap_or_default();
     let file = v.rsplit('/').next().unwrap_or(v).to_owned();
-    navigate_then(ui, &folder, true, move |ui| {
-        let row = with_app(|a| {
-            let l = a.listing.as_ref()?;
-            a.visible.iter().position(|&i| l.items.get(i).is_some_and(|it| it.name.eq_ignore_ascii_case(&file)))
-        });
-        if let Some(row) = row {
-            ui.invoke_select_row(row as i32);
-        }
+    navigate_then(ui, &folder, true, move |ui| jump_to_file(ui, &file));
+}
+
+/// Selects the file named `file` in the folder on show and brings its row to about the middle of the list. If its
+/// group is folded away, it is unfolded first.
+pub(crate) fn jump_to_file(ui: &AppWindow, file: &str) {
+    if with_app(|a| groups::unfold(a, file)) {
+        refresh_files(ui, None);
+    }
+    let row = with_app(|a| {
+        let l = a.listing.as_ref()?;
+        a.visible.iter().position(|&i| l.items.get(i).is_some_and(|it| it.name.eq_ignore_ascii_case(file)))
     });
+    if let Some(row) = row {
+        ui.invoke_jump_to_row(row as i32);
+    }
 }
 
 fn row_copy_action(ui: &AppWindow, row: usize, action: &str) {
@@ -1171,3 +1229,29 @@ fn row_copy_action(ui: &AppWindow, row: usize, action: &str) {
 
 #[cfg(test)]
 mod tests;
+
+/// Collapses a tree node at once, or expands it: an archive is opened for that, so its children are read in the
+/// background (the status bar shows a spinner meanwhile) and shown when they are there.
+fn toggle_tree_node(ui: &AppWindow, idx: usize) {
+    if with_app(|a| a.tree.collapse_if_expanded(idx)) {
+        refresh_tree(ui, None);
+        return;
+    }
+    let Some((dir, keys, overlay, (vpath, depth))) =
+        with_app(|a| Some((a.game_dir.clone()?, a.keys.clone(), a.overlay, a.tree.to_expand(idx)?)))
+    else {
+        return;
+    };
+    let loading = loading::file(ui, &vpath);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let children = browser::read_children(&dir, &vpath, depth, keys, overlay);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let _loading = loading;
+            // A tree built anew meanwhile (another game, the overlay switched) has no such node.
+            if with_app(|a| a.game_dir.as_deref() == Some(dir.as_path()) && a.tree.insert_children(&vpath, children)) {
+                refresh_tree(&ui, None);
+            }
+        });
+    });
+}

@@ -46,6 +46,7 @@ pub fn page_size_from_flags(flags: u32) -> usize {
 
 pub mod builder;
 pub mod pages;
+pub mod rsc5;
 
 /// Type and flags of an RSC5 (GTA IV) resource header, if `file` starts with one.
 pub fn rsc5_header(file: &[u8]) -> Option<(u32, u32)> {
@@ -67,7 +68,8 @@ pub fn rsc5_sizes(flags: u32) -> (usize, usize) {
 /// RSC5 flags for segments of the given sizes, and the padded sizes. Like
 /// the game's own files, each segment gets at least 16 pages of the largest
 /// size that allows it (so padding stays under a sixteenth). `top` keeps the
-/// two highest flag bits of the original.
+/// two highest flag bits of the original. For memory holding several things
+/// use [`rsc5::place`]: it keeps them from reaching across a page.
 pub fn rsc5_flags_for(system_len: usize, graphics_len: usize, top: u32) -> (u32, usize, usize) {
     fn part(len: usize) -> (u32, u32, usize) {
         if len == 0 {

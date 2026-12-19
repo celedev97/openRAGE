@@ -9,8 +9,8 @@ export component PillTabs inherits Rectangle {
     // Tabs with nothing to show, left out (missing entries count as shown).
     in property <[bool]> hidden;
     in-out property <int> current;
-    // The tab drawn as chosen: the first while the chosen one is left out.
-    property <int> lit: root.hidden[root.current] ? 0 : root.current;
+    // The tab drawn as chosen: the first shown one while the chosen one is left out.
+    property <int> lit: root.hidden[root.current] ? max(0, root.next-shown(-1, 1)) : root.current;
     callback chosen(int);
     // The lifted pill behind the chosen tab: where it is, and whether it glides there (only
     // once the user picked a tab, so it does not slide in when the window opens).
@@ -22,15 +22,16 @@ export component PillTabs inherits Rectangle {
         root.current = i;
         root.chosen(i);
     }
-    function shown(t: int) -> bool {
+    pure function shown(t: int) -> bool {
         t >= 0 && t < root.tabs.length && !root.hidden[t]
     }
-    // The next shown tab from `from` in direction `step` (±1), or -1 (looks up to four tabs on).
-    function next-shown(from: int, step: int) -> int {
+    // The next shown tab from `from` in direction `step` (±1), or -1 (looks up to five tabs on).
+    pure function next-shown(from: int, step: int) -> int {
         root.shown(from + step) ? from + step
             : root.shown(from + 2 * step) ? from + 2 * step
             : root.shown(from + 3 * step) ? from + 3 * step
-            : root.shown(from + 4 * step) ? from + 4 * step : -1
+            : root.shown(from + 4 * step) ? from + 4 * step
+            : root.shown(from + 5 * step) ? from + 5 * step : -1
     }
     height: Theme.control-height + 8px;
     border-radius: self.height / 2;
@@ -78,7 +79,10 @@ export component PillTabs inherits Rectangle {
             init => { self.mark(); }
             visible: !root.hidden[i];
             horizontal-stretch: root.hidden[i] ? 0 : 1;
-            min-width: root.hidden[i] ? 0px : label.preferred-width + 2 * Theme.space-l;
+            // Roomy while the tabs fit; closer together (down to a small margin) where they would not.
+            preferred-width: root.hidden[i] ? 0px : label.preferred-width + 2 * Theme.space-l;
+            // At large text sizes the names shorten with "…" rather than the last tab leaving the strip.
+            min-width: root.hidden[i] ? 0px : min(label.preferred-width, 48px) + 2 * Theme.space-s;
             max-width: root.hidden[i] ? 0px : 100000px;
             border-radius: self.height / 2;
             background: i != root.lit && ta.has-hover ? Theme.pill-hover : transparent;
@@ -94,7 +98,9 @@ export component PillTabs inherits Rectangle {
                 }
             }
             label := Text {
+                width: min(self.preferred-width, parent.width - 2 * Theme.space-s);
                 text: t;
+                overflow: elide;
                 font-weight: i == root.lit ? 600 : 400;
                 color: i == root.lit ? Theme.text : Theme.text-muted;
             }

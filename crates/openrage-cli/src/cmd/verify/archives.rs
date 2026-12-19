@@ -60,7 +60,11 @@ fn read_entry(a: &Rpf7, id: EntryId, p: &str, s: &mut VerifyStats) {
 pub(crate) fn cmd_verify(game_dir: &Path, within: &str, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
     match vfs::resolve(game_dir, within, keys.clone())? {
         node @ (Node::Rpf9Dir(..) | Node::Rpf9File(..)) => return verify_rpf9(node, within),
-        node @ Node::Dir(_) if openrage_app::detect::is_gta6_dir(game_dir) => return verify_rpf9(node, within),
+        node @ Node::Dir(_)
+            if openrage_app::detect::game_of(game_dir, &["gta6"]) == Some(openrage_app::batch::Game::Gta6) =>
+        {
+            return verify_rpf9(node, within);
+        }
         _ => {}
     }
     let starts = archive_roots(game_dir, within, keys)?;

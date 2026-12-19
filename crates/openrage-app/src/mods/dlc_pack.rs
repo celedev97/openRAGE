@@ -25,7 +25,7 @@ use anyhow::{Context, Result, bail};
 use rage_crypto::GtaVKeys;
 use rage_rpf::{ArchiveWriter, entry_for, vfs};
 
-use crate::batch::Game;
+use crate::batch::{Game, game_of};
 use crate::journal::Journal;
 use crate::mods::install::{self, Op};
 use crate::mods::new_archive::{self, Placement};
@@ -400,7 +400,7 @@ fn create_in_game(
 
 /// Whether a pack named `name` can go into the game.
 fn check_game(game_dir: &Path, name: &str) -> Result<()> {
-    if Game::of(game_dir) != Game::Gta5 {
+    if !matches!(game_of(game_dir), Game::Gta5(_)) {
         bail!("DLC packs can only be created for GTA V so far");
     }
     if exists_in_game(game_dir, name) {

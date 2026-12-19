@@ -172,7 +172,7 @@ fn check_collision(
 }
 
 /// Checks the game's collision hierarchies against the writer's reading of
-/// them, then writes every Enhanced `.ybn` and drawable collision anew from
+/// them, then writes every GTA V `.ybn` and drawable collision anew from
 /// its own triangles (`ybn_write`) and compares what the reader gets back.
 pub(crate) fn cmd_verify_collision_writer(game_dir: &Path, within: &str, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
     let starts = archive_roots(game_dir, within, keys.clone())?;
@@ -197,13 +197,11 @@ pub(crate) fn cmd_verify_collision_writer(game_dir: &Path, within: &str, keys: O
     list_failures(&errors, "collisions")
 }
 
-/// An Enhanced `.ybn`, or a drawable with a collision of its own: written anew and compared.
+/// A `.ybn`, or a drawable with a collision of its own: written anew and compared.
 fn check_collision_entry(a: &Rpf7, id: EntryId, p: &str, donor: CollisionDonor, c: &mut CollisionCounts) {
     let ydr = a.entry(id).name.to_ascii_lowercase().ends_with(".ydr");
     let Ok(res) = a.read_resource(id) else { return };
-    if ydr
-        && (res.version != drawable::VERSION_YDR_ENHANCED || rage_formats::ybn_write::collision_of(&res, true).is_err())
-    {
+    if ydr && rage_formats::ybn_write::collision_of(&res, true).is_err() {
         return;
     }
     c.files += 1;

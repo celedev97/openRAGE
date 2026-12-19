@@ -1,6 +1,6 @@
 use super::support::*;
 use crate::render::{Image, Materials};
-use rage_formats::drawable::param;
+use rage_formats::drawable::{MaskDecal, Mesh, Shader, param};
 use std::sync::Arc;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -251,4 +251,38 @@ fn rdr2_terrain_is_tinted_and_mixed_by_its_mask_alone() {
     let two = vec![texture("t", 1, 1, &[RED]), texture(&atlas, 1, 1, &[RED])];
     let bare = Materials::new(&model(vec![quad()], vec![shader(1, &[rdr2[0], rdr2[1], rdr2[3]])], two));
     assert!(bare.terrain(0, 0) && !bare.tinted(0, 0));
+}
+
+/// A square with a picture whose corners are red, green, blue and white.
+fn decal(decal: MaskDecal, colour: [f32; 4]) -> crate::models::LoadedModel {
+    let shader = Shader { decal: Some(decal), ..shader(7, &[(param::DIFFUSE_TEX, "tex")]) };
+    let channels = [RED, [0, 255, 0, 255], [0, 0, 255, 255], WHITE];
+    let mesh = Mesh { colors: vec![colour; 4], ..quad() };
+    model(vec![mesh], vec![shader], vec![texture("tex", 2, 2, &channels)])
+}
+
+#[test]
+fn dirt_shows_the_vertices_colour_where_the_channel_of_its_mask_is() {
+    let corners = |m: &crate::models::LoadedModel| {
+        let image = draw(m, &m.default_look(), &view());
+        [(8, 8), (24, 8), (8, 24), (24, 24)].map(|(x, y)| pixel(&image, W, x, y))
+    };
+    let (dark, none) = ([0, 0, 0, 255], [0; 4]);
+    let black = [0.0, 0.0, 0.0, 1.0];
+    assert_eq!(corners(&decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), black)), [dark, none, none, dark]);
+    assert_eq!(corners(&decal(MaskDecal::Dirt([0.0, 1.0, 0.0]), black)), [none, dark, none, dark]);
+    assert_eq!(corners(&decal(MaskDecal::Dirt([0.0, 0.0, 1.0]), black)), [none, none, dark, dark]);
+    let coloured = corners(&decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0, 1.0]));
+    assert_eq!(coloured, [[0, LIT, 0, 255], none, none, [0, LIT, 0, 255]]);
+    let faded = corners(&decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), [0.0, 0.0, 0.0, 0.1]));
+    assert_eq!(faded, [none; 4], "the vertices' alpha fades it");
+}
+
+#[test]
+fn neither_shadows_for_afar_nor_dirt_without_its_picture_are_drawn() {
+    let shadow = decal(MaskDecal::FarShadow, [1.0; 4]);
+    assert_eq!(covered(&draw(&shadow, &shadow.default_look(), &view())), 0);
+    let mut dirt = decal(MaskDecal::Dirt([1.0, 0.0, 0.0]), [1.0; 4]);
+    dirt.drawables[0].1.textures = None;
+    assert_eq!(covered(&draw(&dirt, &dirt.default_look(), &view())), 0);
 }

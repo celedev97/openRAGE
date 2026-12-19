@@ -1,10 +1,10 @@
 //! A map streamed around the camera (GTA V, RDR2, GTA IV): what stands
 //! within a radius of it, and the low-detail stand-ins seen beyond.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use openrage_app::world::{Levels, NearField};
+use openrage_app::world::{Levels, NearField, Sight};
 use rage_formats::math::Mat4;
 
 use super::{From, Plan, Source, ready};
@@ -22,8 +22,8 @@ pub struct Around {
     /// Model names by number, and numbers by name.
     pub(super) names: Vec<String>,
     pub(super) numbers: HashMap<String, u32>,
-    /// Where the field was asked last and its revision then, and the models there with their places.
-    asked: Option<(([f32; 3], u64), Places)>,
+    /// Where the field was asked last and its revision then, and what is seen from there.
+    asked: Option<(([f32; 3], u64), Asked)>,
     /// The low-detail stand-ins among them, and how far away each takes over from finer ones.
     takes_over: HashMap<u32, f32>,
     /// The last picture with nothing missing, and where it was seen from: what
@@ -33,6 +33,34 @@ pub struct Around {
 
 /// Models by number with their places.
 type Places = HashMap<u32, Vec<Mat4>>;
+
+/// An object seen from the camera, by the number of its model.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Object {
+    model: u32,
+    at: Mat4,
+    /// The stand-in drawn in its stead and its kin's until all are loaded (an index into `others`).
+    after: Option<usize>,
+    /// For a stand-in: the finer objects drawn in its stead until it is loaded (indices into `others`).
+    finer: Vec<usize>,
+}
+
+impl Object {
+    #[cfg(test)]
+    pub(super) fn new(model: u32, at: Mat4, after: Option<usize>, finer: Vec<usize>) -> Self {
+        Self { model, at, after, finer }
+    }
+}
+
+/// What is seen from a place: the models with their places, the objects
+/// with what they hand over from and to, and those they hand over with.
+#[derive(Default)]
+struct Asked {
+    places: Places,
+    objects: Vec<Object>,
+    others: Vec<(u32, Mat4)>,
+    linked: bool,
+}
 
 impl Around {
     pub fn new(field: Box<dyn NearField>, radius: f32) -> Self {
@@ -59,21 +87,58 @@ impl Around {
     }
 
     /// The models near `eye` with their places, and the low-detail ones seen beyond.
-    fn ask(&mut self, eye: [f32; 3]) -> HashMap<u32, Vec<Mat4>> {
-        let mut places: HashMap<u32, Vec<Mat4>> = HashMap::new();
-        for (name, at) in self.field.objects_near(eye, self.radius) {
-            let n = self.number(name);
-            places.entry(n).or_default().push(at);
-        }
+    fn ask(&mut self, eye: [f32; 3]) -> Asked {
+        let Sight { objects, others, linked } = self.field.sight(eye, self.radius);
+        let mut asked = Asked { linked, ..Asked::default() };
         self.takes_over.clear();
-        for (name, at, from) in self.field.objects_far(eye, self.radius) {
-            let n = self.number(name);
-            places.entry(n).or_default().push(at);
-            let reach = self.takes_over.entry(n).or_insert(0.0);
-            *reach = reach.max(from);
+        for seen in objects {
+            let model = self.number(seen.name);
+            asked.places.entry(model).or_default().push(seen.at);
+            if let Some(from) = seen.takes_over {
+                let reach = self.takes_over.entry(model).or_insert(0.0);
+                *reach = reach.max(from);
+            }
+            asked.objects.push(Object { model, at: seen.at, after: seen.after, finer: seen.finer });
         }
-        places
+        asked.others = others.into_iter().map(|(name, at)| (self.number(name), at)).collect();
+        asked
     }
+}
+
+/// What to draw of what is seen, where the objects tell what they hand over
+/// from and to: as in the game, a stand-in and the finer objects it stands
+/// in for are never drawn together, and a stand-in that has handed over
+/// stays until all of those are loaded (as GTA VI's levels of detail do);
+/// a stand-in not loaded yet leaves the finer ones it took over from drawn.
+/// Only what is loaded is drawn; what cannot be loaded does not hold back
+/// the others.
+pub(super) fn linked_draw(
+    objects: &[Object],
+    others: &[(u32, Mat4)],
+    loaded: &dyn Fn(u32) -> bool,
+    failed: &dyn Fn(u32) -> bool,
+) -> Places {
+    let waits = |m: u32| !loaded(m) && !failed(m);
+    // The stand-ins that stay: some of what they handed over to is still loading.
+    let staying: HashSet<usize> = objects
+        .iter()
+        .filter(|o| waits(o.model))
+        .filter_map(|o| o.after)
+        .filter(|c| others.get(*c).is_some_and(|(m, _)| loaded(*m)))
+        .collect();
+    let mut draw = Places::new();
+    let mut put = |(m, at): (u32, Mat4)| draw.entry(m).or_default().push(at);
+    for o in objects {
+        if loaded(o.model) {
+            if o.after.is_none_or(|c| !staying.contains(&c)) {
+                put((o.model, o.at));
+            }
+        } else if waits(o.model) {
+            o.finer.iter().filter_map(|f| others.get(*f)).filter(|(m, _)| loaded(*m)).for_each(|f| put(*f));
+        }
+    }
+    staying.iter().filter_map(|c| others.get(*c)).for_each(|c| put(*c));
+    draw
 }
 
 /// How far the nearest of the places is from `eye` (squared).
@@ -108,10 +173,11 @@ impl Source for Around {
         // Rounds that load more from the same place do not ask again.
         let now = (*eye, self.field.revision());
         if self.asked.as_ref().is_none_or(|(then, _)| *then != now) {
-            let places = self.ask(*eye);
-            self.asked = Some((now, places));
+            let asked = self.ask(*eye);
+            self.asked = Some((now, asked));
         }
-        let Some((_, places)) = &self.asked else { return Plan::default() };
+        let Some((_, asked)) = &self.asked else { return Plan::default() };
+        let places = &asked.places;
         // The ground first, then the nearest; a stand-in by how far beyond where it takes over
         // it is, so that distant land comes before the small things near it.
         let above = |m: u32| !self.names.get(m as usize).is_some_and(|n| self.field.is_ground(n));
@@ -122,12 +188,18 @@ impl Source for Around {
             .map(|(m, at)| (above(*m), ahead(*m, at), *m))
             .collect();
         wanted.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-        let mut draw: HashMap<u32, Vec<Mat4>> =
-            places.iter().filter(|(m, _)| loaded(**m)).map(|(m, at)| (*m, at.clone())).collect();
+        let mut draw: HashMap<u32, Vec<Mat4>> = match asked.linked {
+            true => linked_draw(&asked.objects, &asked.others, loaded, failed),
+            false => places.iter().filter(|(m, _)| loaded(**m)).map(|(m, at)| (*m, at.clone())).collect(),
+        };
         wanted.truncate(self.field.most().saturating_sub(draw.len()));
-        if wanted.is_empty() {
+        // Where the objects tell what they hand over, what is replaced waits for its replacement
+        // by itself; elsewhere the last picture with nothing missing is held a while.
+        let unlinked = !asked.linked;
+        if unlinked && wanted.is_empty() {
             self.settled = Some((*eye, draw.clone()));
-        } else if let Some((seen, before)) = &self.settled
+        } else if unlinked
+            && let Some((seen, before)) = &self.settled
             && distance(seen, eye) <= self.radius / 2.0
         {
             hold(&mut draw, before, places, loaded);

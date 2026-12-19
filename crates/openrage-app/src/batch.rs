@@ -1,6 +1,6 @@
 //! Extracting several files and folders at once, optionally converting on the
-//! way out ("Extract as"): texture dictionaries to PNG or DDS images, metadata
-//! to XML. Shared by CLI and GUI.
+//! way out ("Export to"): texture dictionaries to PNG or DDS images, metadata
+//! to XML, models to glTF, audio containers to WAV. Shared by CLI and GUI.
 //!
 //! Every selected path is extracted with the game's own extractor into a
 //! staging folder inside the target, converted there, and then moved into
@@ -44,6 +44,11 @@ pub struct Conversions {
     pub meta_xml: bool,
     /// Models become glTF files (`.glb`) with their textures inside.
     pub models_glb: bool,
+    /// Audio containers (`.awc`) become WAV files.
+    pub audio_wav: bool,
+    /// GTA V models and texture dictionaries become OpenIV's openFormats text files (`.odr`, `.oft`, `.odd`,
+    /// `.otd`). Not part of `all`: it is the other form of the same files.
+    pub openformats: bool,
 }
 
 /// The conversion of one file.
@@ -52,14 +57,18 @@ pub enum Conversion {
     Textures(TextureFormat),
     Xml,
     Glb,
+    Wav,
+    OpenFormats,
 }
 
 /// The kinds of files that have a converter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// A texture or particle dictionary, or a loose `.dds`.
     Textures,
     Metadata,
     Model,
+    Audio,
 }
 
 /// Models the glTF export writes: drawables, fragments and drawable dictionaries of every game.
@@ -69,34 +78,50 @@ impl Kind {
     /// The kind of the file called `name`, if it has a converter.
     pub fn of(name: &str) -> Option<Self> {
         let lower = name.to_ascii_lowercase();
-        if [".ytd", ".wtd", ".#td"].iter().any(|ext| lower.ends_with(ext)) {
+        if [".ytd", ".wtd", ".#td", ".ypt", ".dds"].iter().any(|ext| lower.ends_with(ext)) {
             Some(Self::Textures)
         } else if crate::metadata::is_metadata(&lower) {
             Some(Self::Metadata)
         } else if MODELS.iter().any(|ext| lower.ends_with(ext)) {
             Some(Self::Model)
+        } else if crate::audio::is_audio(&lower) {
+            Some(Self::Audio)
         } else {
             None
         }
     }
 }
 
+/// Whether a GTA V file has an openFormats counterpart, by its name: models, texture dictionaries and audio
+/// containers.
+pub fn has_openformats(name: &str) -> bool {
+    crate::openformats::Kind::of_game_file(name).is_some() || crate::audio::is_audio(name)
+}
+
 impl Conversions {
     /// The names `parse` understands, for help texts.
-    pub const NAMES: &'static str = "raw, png, dds, xml, glb, all";
+    pub const NAMES: &'static str = "raw, png, dds, xml, glb, wav, openformats, all";
 
-    /// `raw`, `png`, `dds`, `xml`, `glb`, or `all` (PNG, XML and glTF).
+    /// `raw`, `png`, `dds`, `xml`, `glb`, `wav`, `openformats`, or `all` (PNG, XML, glTF and WAV).
     pub fn parse(name: &str) -> Option<Self> {
-        let (textures, meta_xml, models_glb) = match name {
-            "raw" => (None, false, false),
-            "png" => (Some(TextureFormat::Png), false, false),
-            "dds" => (Some(TextureFormat::Dds), false, false),
-            "xml" => (None, true, false),
-            "glb" => (None, false, true),
-            "all" => (Some(TextureFormat::Png), true, true),
+        let none = Self::default();
+        Some(match name {
+            "raw" => none,
+            "png" => Self { textures: Some(TextureFormat::Png), ..none },
+            "dds" => Self { textures: Some(TextureFormat::Dds), ..none },
+            "xml" => Self { meta_xml: true, ..none },
+            "glb" => Self { models_glb: true, ..none },
+            "wav" => Self { audio_wav: true, ..none },
+            "openformats" => Self { openformats: true, ..none },
+            "all" => Self {
+                textures: Some(TextureFormat::Png),
+                meta_xml: true,
+                models_glb: true,
+                audio_wav: true,
+                openformats: false,
+            },
             _ => return None,
-        };
-        Some(Self { textures, meta_xml, models_glb })
+        })
     }
 
     pub fn is_raw(self) -> bool {
@@ -105,35 +130,26 @@ impl Conversions {
 
     /// The conversion that applies to the file called `name`.
     pub fn for_file(self, name: &str) -> Option<Conversion> {
+        if self.openformats && has_openformats(name) {
+            return Some(Conversion::OpenFormats);
+        }
         match Kind::of(name)? {
             Kind::Textures => self.textures.map(Conversion::Textures),
             Kind::Metadata => self.meta_xml.then_some(Conversion::Xml),
             Kind::Model => self.models_glb.then_some(Conversion::Glb),
+            Kind::Audio => self.audio_wav.then_some(Conversion::Wav),
         }
     }
 }
+
+pub use rage_core::game::Game;
 
 /// The game whose files are extracted (the same extension differs between them).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Game {
-    Gta5,
-    Gta4,
-    Rdr2,
-    Gta6,
-}
-
-impl Game {
-    pub fn of(game_dir: &Path) -> Self {
-        if crate::detect::is_rdr2_dir(game_dir) {
-            Self::Rdr2
-        } else if crate::gta4::is_gta4_dir(game_dir) {
-            Self::Gta4
-        } else if crate::detect::is_gta6_dir(game_dir) {
-            Self::Gta6
-        } else {
-            Self::Gta5
-        }
-    }
+/// A folder with no game, or with the programs of several, gives GTA V unless
+/// one of RDR2, GTA IV is there (in that order).
+pub fn game_of(game_dir: &Path) -> Game {
+    use rage_core::game::Gta5Edition;
+    crate::detect::game_of(game_dir, &["rdr2", "gta4", "gta5", "gta6"]).unwrap_or(Game::Gta5(Gta5Edition::Legacy))
 }
 
 /// Where the files come from.
@@ -249,7 +265,7 @@ pub fn extract_batch(
     let _ = fs::remove_dir_all(&staging);
     let mut run = Run {
         source,
-        game: Game::of(&source.game_dir),
+        game: game_of(&source.game_dir),
         conversions,
         cancel,
         progress,

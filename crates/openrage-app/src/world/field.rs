@@ -26,6 +26,42 @@ pub enum Levels {
     StandIns,
 }
 
+/// An object seen from the camera ([`NearField::sight`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seen {
+    pub name: String,
+    pub at: Mat4,
+    /// A low-detail stand-in: the distance it takes over from finer ones at.
+    pub takes_over: Option<f32>,
+    /// The coarser stand-in that handed over to this object and the others
+    /// it stands in for (an index into [`Sight::others`]): drawn in their
+    /// stead until all of them are loaded, so that no holes open.
+    pub after: Option<usize>,
+    /// A stand-in: the finer objects it took over from (indices into
+    /// [`Sight::others`]), drawn in its stead until it is loaded.
+    pub finer: Vec<usize>,
+}
+
+impl Seen {
+    /// An object that stands in for nothing and that nothing stands in for.
+    pub fn alone(name: String, at: Mat4, takes_over: Option<f32>) -> Self {
+        Self { name, at, takes_over, after: None, finer: Vec::new() }
+    }
+}
+
+/// What is seen from the camera: the objects to draw, and those they hand
+/// over from or to, which stay drawn until they are loaded.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Sight {
+    pub objects: Vec<Seen>,
+    /// Objects not drawn from here, but in the place of others while those
+    /// are not loaded: each with its model's name and place.
+    pub others: Vec<(String, Mat4)>,
+    /// Whether the objects tell what they hand over from and to; otherwise
+    /// what was drawn is held a while by its place alone.
+    pub linked: bool,
+}
+
 /// The objects of a map around a point, and their models.
 pub trait NearField: Send {
     /// Every detailed object placed within `radius` metres (horizontally) of
@@ -39,6 +75,15 @@ pub trait NearField: Send {
     /// each with the distance it takes over from finer ones at.
     fn objects_far(&mut self, _centre: [f32; 3], _radius: f32) -> Vec<(String, Mat4, f32)> {
         Vec::new()
+    }
+    /// The detailed objects near `centre` and the stand-ins seen beyond,
+    /// with how they hand over to each other where the map tells.
+    fn sight(&mut self, centre: [f32; 3], radius: f32) -> Sight {
+        let near = self.objects_near(centre, radius).into_iter().map(|(name, at)| Seen::alone(name, at, None));
+        let mut objects: Vec<Seen> = near.collect();
+        let far = self.objects_far(centre, radius).into_iter();
+        objects.extend(far.map(|(name, at, from)| Seen::alone(name, at, Some(from))));
+        Sight { objects, ..Sight::default() }
     }
     /// Whether the model of this name is ground, which is loaded before what stands on it.
     fn is_ground(&self, _name: &str) -> bool {
@@ -287,10 +332,17 @@ pub(super) fn reach(e: &MapEntity, radius: f32) -> f32 {
     if e.in_interior && e.placed.archetype.contains("shell") { radius * 2.5 } else { radius }
 }
 
-/// A map file's name as others name it as their parent: without folders and `.ymap`.
+/// A map file's name as others name it as their parent: without folders and
+/// `.ymap`; one whose name is not known (RDR2: `…/hash/A4AA98EF.ymap`) by its
+/// hash, as `hash_a4aa98ef`.
 fn map_name(vpath: &str) -> String {
-    let file = vpath.rsplit('/').next().unwrap_or(vpath);
-    file.strip_suffix(".ymap").unwrap_or(file).to_ascii_lowercase()
+    let mut parts = vpath.rsplit('/');
+    let file = parts.next().unwrap_or(vpath).to_ascii_lowercase();
+    let stem = file.strip_suffix(".ymap").unwrap_or(&file);
+    let unnamed = parts.next().is_some_and(|folder| folder.eq_ignore_ascii_case("hash"))
+        && stem.len() == 8
+        && stem.bytes().all(|b| b.is_ascii_hexdigit());
+    if unnamed { format!("hash_{stem}") } else { stem.to_owned() }
 }
 
 /// Whether a low-detail stand-in is drawn from `centre`. As in the game, a
@@ -387,25 +439,7 @@ type ReadMap = (Vec<MapEntity>, LodLinks);
 
 impl NearField for Field {
     fn objects_near(&mut self, centre: [f32; 3], radius: f32) -> Vec<(String, Mat4)> {
-        let wanted: Vec<String> = self.maps_near(centre, radius).into_iter().map(str::to_owned).collect();
-        let unread: Vec<&String> = wanted.iter().filter(|p| !self.read.contains_key(*p)).collect();
-        let (world, game, keys, unnamed) = (&self.world, &self.game, &self.keys, self.unnamed);
-        let fresh: Vec<(String, Arc<ReadMap>)> = unread
-            .par_iter()
-            .map(|vpath| {
-                let xml = read_map(game, keys.clone(), vpath).unwrap_or_default();
-                let (entities, links) = map_file(world, &xml);
-                let shown = entities.into_iter().filter(|e| match e.high_detail {
-                    true => shown(&e.placed.archetype, unnamed),
-                    false => !e.in_interior && shown_from_afar(&e.placed.archetype),
-                });
-                ((*vpath).clone(), Arc::new((shown.collect(), links)))
-            })
-            .collect();
-        self.read.extend(fresh);
-        // What is farther than twice the reach is read again when the camera comes back.
-        let kept: HashSet<String> = self.maps_near(centre, radius * 2.0).into_iter().map(str::to_owned).collect();
-        self.read.retain(|p, _| kept.contains(p));
+        let wanted = self.read_near(centre, radius);
         let (by_name, levels) = (self.by_name(), self.levels);
         if levels == Levels::StandIns {
             return Vec::new();
@@ -449,6 +483,14 @@ impl NearField for Field {
             .collect()
     }
 
+    fn sight(&mut self, centre: [f32; 3], radius: f32) -> Sight {
+        let wanted = self.read_near(centre, radius);
+        let seen: HashSet<&str> = self.maps_near(centre, 0.0).into_iter().collect();
+        let files: Vec<(&str, bool, bool)> =
+            wanted.iter().map(|p| (p.as_str(), seen.contains(p.as_str()), self.shows_interiors(p))).collect();
+        sight(&self.read, &files, self.levels, centre, radius)
+    }
+
     fn is_ground(&self, name: &str) -> bool {
         self.files.models.get(name).is_some_and(|path| path.contains("/terrain/"))
     }
@@ -474,6 +516,31 @@ impl NearField for Field {
 }
 
 impl Field {
+    /// Reads the map files near `centre` that are not read yet, lets go of
+    /// those far away, and gives the paths of those near.
+    fn read_near(&mut self, centre: [f32; 3], radius: f32) -> Vec<String> {
+        let wanted: Vec<String> = self.maps_near(centre, radius).into_iter().map(str::to_owned).collect();
+        let unread: Vec<&String> = wanted.iter().filter(|p| !self.read.contains_key(*p)).collect();
+        let (world, game, keys, unnamed) = (&self.world, &self.game, &self.keys, self.unnamed);
+        let fresh: Vec<(String, Arc<ReadMap>)> = unread
+            .par_iter()
+            .map(|vpath| {
+                let xml = read_map(game, keys.clone(), vpath).unwrap_or_default();
+                let (entities, links) = map_file(world, &xml);
+                let shown = entities.into_iter().filter(|e| match e.high_detail {
+                    true => shown(&e.placed.archetype, unnamed),
+                    false => !e.in_interior && shown_from_afar(&e.placed.archetype),
+                });
+                ((*vpath).clone(), Arc::new((shown.collect(), links)))
+            })
+            .collect();
+        self.read.extend(fresh);
+        // What is farther than twice the reach is read again when the camera comes back.
+        let kept: HashSet<String> = self.maps_near(centre, radius * 2.0).into_iter().map(str::to_owned).collect();
+        self.read.retain(|p, _| kept.contains(p));
+        wanted
+    }
+
     /// The files read, by their names: where the coarser stand-ins of a file are looked for.
     fn by_name(&self) -> HashMap<String, &LodLinks> {
         self.read.iter().map(|(p, read)| (map_name(p), &read.1)).collect()
@@ -499,6 +566,164 @@ impl Field {
             .into_iter()
             .map(|(name, model, _)| (name, model))
             .collect()
+    }
+}
+
+/// A stand-in by its place: the name of the map file that holds it and its place among the entities there.
+type Place = (String, usize);
+
+/// The objects of the map files read (`read`, by path) that are seen from
+/// `centre`, with what they hand over from and to. `files`: the paths of
+/// those near, each with whether its stand-ins are seen from here (its
+/// extents hold the camera) and whether its interiors are shown.
+fn sight(
+    read: &HashMap<String, Arc<ReadMap>>,
+    files: &[(&str, bool, bool)],
+    levels: Levels,
+    centre: [f32; 3],
+    radius: f32,
+) -> Sight {
+    let by_name: HashMap<String, &LodLinks> = read.iter().map(|(p, read)| (map_name(p), &read.1)).collect();
+    let stand_ins: HashMap<Place, &MapEntity> = read
+        .iter()
+        .flat_map(|(p, read)| read.0.iter().filter(|e| !e.high_detail).map(move |e| ((map_name(p), e.index), e)))
+        .collect();
+    let mut sighting = Sighting {
+        stand_ins,
+        levels,
+        linked: levels == Levels::Auto,
+        centre,
+        radius,
+        out: Sight { linked: levels == Levels::Auto, ..Sight::default() },
+        others: HashMap::new(),
+        finer: HashMap::new(),
+        far: Vec::new(),
+    };
+    for &(path, seen_here, inside) in files {
+        let Some(file) = read.get(path) else { continue };
+        let links = &file.1;
+        let in_file = InFile {
+            entities: &file.0,
+            links,
+            name: map_name(path),
+            parent: links.parent.as_ref().and_then(|n| by_name.get(n).copied()),
+        };
+        if levels != Levels::StandIns {
+            sighting.near(&in_file, inside);
+        }
+        if seen_here && levels != Levels::Detail {
+            sighting.far(&in_file);
+        }
+    }
+    sighting.finish()
+}
+
+/// A map file read, as [`sight`] goes through it.
+struct InFile<'a> {
+    entities: &'a [MapEntity],
+    links: &'a LodLinks,
+    /// Its name, as others name it as their parent.
+    name: String,
+    /// The parent file's links, when read.
+    parent: Option<&'a LodLinks>,
+}
+
+impl InFile<'_> {
+    /// The place of the coarser stand-in of `link`.
+    fn parent_key(&self, link: &LodLink) -> Option<Place> {
+        let (in_parent, at) = self.links.parent_place(link, self.parent)?;
+        let file = if in_parent { self.links.parent.clone()? } else { self.name.clone() };
+        Some((file, at))
+    }
+}
+
+/// What [`sight`] has found so far.
+struct Sighting<'a> {
+    stand_ins: HashMap<Place, &'a MapEntity>,
+    levels: Levels,
+    linked: bool,
+    centre: [f32; 3],
+    radius: f32,
+    out: Sight,
+    /// The objects in [`Sight::others`], by their places.
+    others: HashMap<Place, usize>,
+    /// The finer objects not drawn because their stand-in has not handed over yet.
+    finer: HashMap<Place, Vec<usize>>,
+    /// The far objects with their own places, for their finer ones.
+    far: Vec<(usize, Place)>,
+}
+
+impl Sighting<'_> {
+    /// The index in [`Sight::others`] of the object at `key`, added when not there yet.
+    fn other(&mut self, key: Place, name: &str, at: Mat4) -> usize {
+        let out = &mut self.out;
+        *self.others.entry(key).or_insert_with(|| {
+            out.others.push((name.to_owned(), at));
+            out.others.len() - 1
+        })
+    }
+
+    /// The stand-in at `key`, as one of the others.
+    fn stand_in(&mut self, key: Place) -> usize {
+        let s = self.stand_ins[&key];
+        let (name, at) = (s.placed.archetype.clone(), s.placed.transform);
+        self.other(key, &name, at)
+    }
+
+    /// The detailed objects of a file: those seen, and those waiting for their stand-in.
+    fn near(&mut self, file: &InFile, inside: bool) {
+        let (centre, radius) = (self.centre, self.radius);
+        for e in file.entities.iter().filter(|e| e.high_detail && (inside || !e.in_interior)) {
+            let link = file.links.entities.get(e.index);
+            let stand_in = link.and_then(|l| file.links.parent_of(l, file.parent)).filter(|_| self.linked);
+            let key = link.and_then(|l| file.parent_key(l)).filter(|k| self.linked && self.stand_ins.contains_key(k));
+            let (name, at) = (&e.placed.archetype, e.placed.transform);
+            if seen_near(e, stand_in, centre, radius) {
+                let after = key.map(|k| self.stand_in(k));
+                self.out.objects.push(Seen { after, ..Seen::alone(name.clone(), at, None) });
+            } else if let Some(k) = key
+                && (0..2).all(|i| (at[12 + i] - centre[i]).abs() <= radius * 2.0)
+            {
+                // Each its own: the objects of an interior share the place of its instance.
+                self.out.others.push((name.clone(), at));
+                self.finer.entry(k).or_default().push(self.out.others.len() - 1);
+            }
+        }
+    }
+
+    /// The stand-ins of a file seen from here: those shown, and those waiting for their coarser one.
+    fn far(&mut self, file: &InFile) {
+        let (centre, radius) = (self.centre, self.radius);
+        for e in file.entities.iter().filter(|e| !e.high_detail) {
+            let Some(own) = file.links.entities.get(e.index) else { continue };
+            let parent = file.links.parent_of(own, file.parent);
+            let shown = seen_from_afar(e, own, parent, centre, radius)
+                || self.levels == Levels::StandIns && finest_up_close(e, own, parent, centre, radius);
+            let key = file.parent_key(own).filter(|k| self.linked && self.stand_ins.contains_key(k));
+            let (name, at) = (&e.placed.archetype, e.placed.transform);
+            if !shown {
+                // Waits for its coarser one, which has not handed over to it.
+                if let Some(k) = key.filter(|_| parent.is_some_and(|p| !handed_over(p, centre, radius))) {
+                    let index = self.other((file.name.clone(), e.index), name, at);
+                    self.finer.entry(k).or_default().push(index);
+                }
+                continue;
+            }
+            let after = key.filter(|_| parent.is_some()).map(|k| self.stand_in(k));
+            let takes_over = Some(e.child_lod_dist.max(radius));
+            self.far.push((self.out.objects.len(), (file.name.clone(), e.index)));
+            self.out.objects.push(Seen { after, ..Seen::alone(name.clone(), at, takes_over) });
+        }
+    }
+
+    /// What was found, each stand-in with the finer objects waiting for it.
+    fn finish(mut self) -> Sight {
+        for (object, key) in std::mem::take(&mut self.far) {
+            if let Some(list) = self.finer.remove(&key) {
+                self.out.objects[object].finer = list;
+            }
+        }
+        self.out
     }
 }
 
@@ -719,5 +944,70 @@ mod tests {
         // A place holding no next level anywhere: none.
         assert_eq!(own.parent_of(&own.entities[2], Some(&above)), None);
         assert_eq!(map_name("x64.rpf/levels/cs4_LOD.ymap"), "cs4_lod");
+        assert_eq!(map_name("x64/levels/rdr3/area/lod/a.rpf/hash/A4AA98EF.ymap"), "hash_a4aa98ef");
+        assert_eq!(map_name("x64/levels/hash/not_hex1.ymap"), "not_hex1");
+    }
+
+    /// A map file of `items` (name, `lodLevel` without `LODTYPES_DEPTH_`, x, parent index,
+    /// lodDist, childLodDist) whose coarser stand-ins are in `parent`.
+    fn ymap(parent: Option<&str>, items: &[(&str, &str, f32, i32, f32, f32)]) -> ReadMap {
+        let item = |(name, lod, x, parent, lod_dist, child): &(&str, &str, f32, i32, f32, f32)| {
+            format!(
+                r#"<Item type="CEntityDef"><archetypeName>{name}</archetypeName><lodLevel>LODTYPES_DEPTH_{lod}</lodLevel><position x="{x}" y="0" z="0" /><rotation x="0" y="0" z="0" w="1" /><parentIndex value="{parent}" /><lodDist value="{lod_dist}" /><childLodDist value="{child}" /></Item>"#
+            )
+        };
+        let parent = parent.map(|p| format!("<parent>{p}</parent>")).unwrap_or_default();
+        let items: String = items.iter().map(item).collect();
+        map_file(&World::default(), &format!("<CMapData>{parent}<entities>{items}</entities></CMapData>"))
+    }
+
+    /// A town's file of detailed objects, and the file of the stand-in that stands in for them 400 m east.
+    fn town() -> HashMap<String, Arc<ReadMap>> {
+        let detail =
+            ymap(Some("town_lod"), &[("house", "HD", 400.0, 0, 150.0, 0.0), ("bench", "HD", 405.0, 0, 150.0, 0.0)]);
+        let lod = ymap(None, &[("house_lod", "LOD", 400.0, -1, 1500.0, 150.0)]);
+        HashMap::from([("a/town.ymap".to_owned(), Arc::new(detail)), ("a/town_lod.ymap".to_owned(), Arc::new(lod))])
+    }
+
+    fn seen_from(read: &HashMap<String, Arc<ReadMap>>, x: f32, levels: Levels) -> Sight {
+        let files = [("a/town.ymap", true, false), ("a/town_lod.ymap", true, false)];
+        sight(read, &files, levels, [x, 0.0, 0.0], 250.0)
+    }
+
+    fn names(sight: &Sight, indices: impl IntoIterator<Item = usize>) -> Vec<String> {
+        indices.into_iter().map(|i| sight.others[i].0.clone()).collect()
+    }
+
+    #[test]
+    fn detailed_objects_tell_the_stand_in_that_handed_over_to_them() {
+        let read = town();
+        let close = seen_from(&read, 300.0, Levels::Auto);
+        assert!(close.linked);
+        let drawn: Vec<&str> = close.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(drawn, ["house", "bench"], "the stand-in has handed over");
+        let after: Vec<Option<usize>> = close.objects.iter().map(|o| o.after).collect();
+        assert_eq!(after, [Some(0), Some(0)], "both wait for the same stand-in");
+        assert_eq!(names(&close, [0]), ["house_lod"]);
+    }
+
+    #[test]
+    fn a_stand_in_tells_the_finer_objects_it_took_over_from() {
+        let read = town();
+        let away = seen_from(&read, 100.0, Levels::Auto);
+        assert_eq!(away.objects.len(), 1);
+        let lod = &away.objects[0];
+        assert_eq!((lod.name.as_str(), lod.after), ("house_lod", None));
+        assert_eq!(names(&away, lod.finer.iter().copied()), ["house", "bench"]);
+    }
+
+    #[test]
+    fn only_with_the_levels_chosen_by_distance_do_objects_wait_for_each_other() {
+        let read = town();
+        let detail = seen_from(&read, 100.0, Levels::Detail);
+        assert!(!detail.linked && detail.others.is_empty());
+        assert!(detail.objects.iter().all(|o| o.after.is_none() && o.finer.is_empty()));
+        let stand_ins = seen_from(&read, 300.0, Levels::StandIns);
+        let drawn: Vec<&str> = stand_ins.objects.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!((drawn, stand_ins.linked), (vec!["house_lod"], false));
     }
 }

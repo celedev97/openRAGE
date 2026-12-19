@@ -3,7 +3,7 @@
 
 import { ListView, Palette, Slider } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { CopyText, IconButton, Spinner } from "../widgets.slint";
+import { CopyText, IconButton, Notice, Spinner } from "../widgets.slint";
 
 // A track of an audio container in the audio player.
 export struct TrackRow {
@@ -47,6 +47,11 @@ export component SoundWindow inherits Window {
     in property <bool> loading;
     in property <string> error;
     in property <string> status;
+    // Why the sounds cannot be changed: 0 they can, 1 a stream, 2 not a GTA V container, 3 a stream whose
+    // channels can be replaced (nothing added or deleted).
+    in property <int> locked;
+    property <bool> can-edit: root.locked == 0 && root.tracks.length > 0;
+    property <bool> can-replace: (root.locked == 0 || root.locked == 3) && root.tracks.length > 0;
     callback pick(int);
     callback play-track(int);
     callback toggle();
@@ -57,6 +62,8 @@ export component SoundWindow inherits Window {
     callback options-changed();
     callback export-all();
     callback export-selected();
+    // "import", "replace" or "delete" (the last two: the picked track).
+    callback edit(string);
     callback close-window();
 
     changed theme-mode => { root.apply-theme(); }
@@ -97,6 +104,27 @@ export component SoundWindow inherits Window {
                 icon: @image-url("../icons/menu/export.svg");
                 enabled: root.picked >= 0;
                 activated => { root.export-selected(); }
+            }
+        }
+        Menu {
+            title: @tr("Edit");
+            MenuItem {
+                title: @tr("Import…");
+                icon: @image-url("../icons/menu/import.svg");
+                enabled: root.can-edit;
+                activated => { root.edit("import"); }
+            }
+            MenuItem {
+                title: @tr("Replace the selected track…");
+                icon: @image-url("../icons/menu/replace.svg");
+                enabled: root.can-replace && root.picked >= 0;
+                activated => { root.edit("replace"); }
+            }
+            MenuItem {
+                title: @tr("Delete the selected track");
+                icon: @image-url("../icons/menu/trash.svg");
+                enabled: root.can-edit && root.picked >= 0;
+                activated => { root.edit("delete"); }
             }
         }
         Menu {
@@ -156,6 +184,19 @@ export component SoundWindow inherits Window {
             return accept;
         }
         VerticalLayout {
+            // Why Edit is greyed out, where the person looks when it is.
+            if root.locked != 0: Rectangle {
+                background: transparent;
+                VerticalLayout {
+                    padding: Theme.space-s;
+                    Notice {
+                        tone: Theme.info;
+                        text: root.locked == 1 ? @tr("Streamed audio (music, radio, cutscenes) can be played and saved, but not changed yet.")
+                            : root.locked == 3 ? @tr("Streamed audio: a channel can be replaced with a WAV that is not longer than it (other sample rates are converted). Channels cannot be added or deleted.")
+                            : @tr("The sounds can be played and saved. Only those of GTA V can be changed.");
+                    }
+                }
+            }
             Rectangle {
                 vertical-stretch: 1;
                 track-list := ListView {
@@ -165,12 +206,43 @@ export component SoundWindow inherits Window {
                         accessible-role: list-item;
                         accessible-label: t.name + ", " + t.rate + ", " + t.codec + ", " + t.length;
                         accessible-item-selected: i == root.picked;
-                        track-area := TouchArea {
-                            clicked => {
-                                keys.focus();
-                                root.pick(i);
+                        // Shown by the right click, after the track is picked.
+                        track-menu := ContextMenuArea {
+                            enabled: false;
+                            track-area := TouchArea {
+                                pointer-event(e) => {
+                                    if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                                        keys.focus();
+                                        root.pick(i);
+                                        track-menu.show({ x: self.mouse-x, y: self.mouse-y });
+                                    }
+                                }
+                                clicked => {
+                                    keys.focus();
+                                    root.pick(i);
+                                }
+                                double-clicked => { root.play-track(i); }
                             }
-                            double-clicked => { root.play-track(i); }
+                            Menu {
+                                MenuItem {
+                                    title: @tr("Replace…");
+                                    icon: @image-url("../icons/menu/replace.svg");
+                                    enabled: root.can-replace;
+                                    activated => { root.edit("replace"); }
+                                }
+                                MenuItem {
+                                    title: @tr("Import…");
+                                    icon: @image-url("../icons/menu/import.svg");
+                                    enabled: root.can-edit;
+                                    activated => { root.edit("import"); }
+                                }
+                                MenuItem {
+                                    title: @tr("Delete");
+                                    icon: @image-url("../icons/menu/trash.svg");
+                                    enabled: root.can-edit;
+                                    activated => { root.edit("delete"); }
+                                }
+                            }
                         }
                         HorizontalLayout {
                             padding-left: Theme.space-s;

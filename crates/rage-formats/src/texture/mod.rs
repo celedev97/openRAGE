@@ -4,12 +4,15 @@
 //! directly; the Direct3D 9 codes of GTA V Legacy are mapped on load.
 
 pub mod alias;
+pub mod bc7;
 pub mod bcpack;
 pub mod dds;
+pub mod encode;
 pub mod td6;
 pub mod ttpf;
 pub mod wtd_write;
 pub mod ytd;
+pub mod ytd_rdr2;
 pub mod ytd_write;
 
 use rage_core::bytes::f16_to_f32 as half;
@@ -121,14 +124,15 @@ impl Format {
     }
 
     /// Bytes per row and per 2D slice at the given size.
+    /// `None` for formats without a known layout, and for sizes no `usize` holds.
     pub fn pitch(self, width: u32, height: u32) -> Option<(usize, usize)> {
         let (w, h) = (width.max(1) as usize, height.max(1) as usize);
         if let Some(block) = self.block_bytes() {
-            let row = w.div_ceil(4) * block;
-            Some((row, row * h.div_ceil(4)))
+            let row = w.div_ceil(4).checked_mul(block)?;
+            Some((row, row.checked_mul(h.div_ceil(4))?))
         } else {
-            let row = (w * self.bits_per_pixel()?).div_ceil(8);
-            Some((row, row * h))
+            let row = w.checked_mul(self.bits_per_pixel()?)?.div_ceil(8);
+            Some((row, row.checked_mul(h)?))
         }
     }
 
@@ -206,16 +210,23 @@ pub struct Texture {
     pub data: Vec<u8>,
 }
 
+/// The side of mip level `level` of a texture `side` texels wide: halved per
+/// level, at least 1. Levels come from the file, so any `level`, even 32 and
+/// more, gives an answer instead of overflowing the shift.
+pub fn mip_side(side: u32, level: u32) -> u32 {
+    side.checked_shr(level).unwrap_or(0).max(1)
+}
+
 impl Texture {
     /// Size in bytes of mip level `level` of one slice.
     pub fn level_size(&self, level: u32) -> Option<usize> {
-        self.format.pitch(self.width >> level, self.height >> level).map(|(_, slice)| slice)
+        self.format.pitch(mip_side(self.width, level), mip_side(self.height, level)).map(|(_, slice)| slice)
     }
 
-    /// Size of all mip levels of all slices.
+    /// Size of all mip levels of all slices; `None` past what a `usize` holds.
     pub fn expected_size(&self) -> Option<usize> {
-        let per_slice: usize = (0..self.levels).map(|l| self.level_size(l)).sum::<Option<usize>>()?;
-        Some(per_slice * self.depth.max(1) as usize)
+        let per_slice = (0..self.levels).try_fold(0usize, |sum, l| sum.checked_add(self.level_size(l)?))?;
+        per_slice.checked_mul(self.depth.max(1) as usize)
     }
 
     pub fn usage_name(&self) -> &'static str {

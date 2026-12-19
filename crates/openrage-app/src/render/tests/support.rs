@@ -36,6 +36,7 @@ pub(super) fn shader(hash: u32, samplers: &[(u32, &str)]) -> Shader {
         name_hash: hash,
         textures: samplers.iter().map(|(_, n)| n.to_string()).collect(),
         samplers: samplers.iter().map(|(h, n)| (*h, n.to_string())).collect(),
+        ..Default::default()
     }
 }
 

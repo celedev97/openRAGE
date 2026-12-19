@@ -13,7 +13,7 @@ use rage_rpf::{EntryId, Rpf7};
 
 use super::build::PackageBuilder;
 use super::package::Append;
-use crate::batch::Game;
+use crate::batch::{Game, game_of};
 
 /// The list of DLC packs; new entries in it become XML additions, not a
 /// replaced file, so the package does not undo other mods' packs.
@@ -29,7 +29,7 @@ pub fn mod_changes(
     keys: Option<Arc<GtaVKeys>>,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<Vec<Change>> {
-    if Game::of(game_dir) != Game::Gta5 {
+    if !matches!(game_of(game_dir), Game::Gta5(_)) {
         bail!("packages can only be made for GTA V");
     }
     let mut changes = rage_mods::list_changes(game_dir, keys, CompareMode::Quick, progress);

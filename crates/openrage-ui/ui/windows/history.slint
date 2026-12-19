@@ -43,6 +43,7 @@ export component HistoryWindow inherits Window {
     in property <int> originals;
     callback restore-originals();
     property <bool> confirm-restore;
+    in-out property <bool> uninstall-asked;
 
     changed theme-mode => { root.apply-theme(); }
     init => { root.apply-theme(); }
@@ -57,8 +58,8 @@ export component HistoryWindow inherits Window {
         WindowHeader {
             title: @tr("History");
             subtitle: root.write-in-game || root.originals > 0
-                ? @tr("Every change OpenRAGE made to the {} folder and the game files, newest first. Everything can be undone.", root.overlay-folder)
-                : @tr("Every change OpenRAGE made to the {} folder, newest first. Everything can be undone.", root.overlay-folder);
+                ? @tr("Changes OpenRAGE made to the {} folder and the game files, newest first. Everything listed can be undone.", root.overlay-folder)
+                : @tr("Changes OpenRAGE made to the {} folder, newest first. Everything listed can be undone.", root.overlay-folder);
             icon: @image-url("../icons/history.svg");
             Button {
                 text: @tr("Show in main window");
@@ -183,7 +184,7 @@ export component HistoryWindow inherits Window {
                     icon: @image-url("../icons/remove.svg");
                     colorize-icon: true;
                     enabled: root.group != "" && root.edit-mode && !root.busy;
-                    clicked => { root.uninstall(root.group); }
+                    clicked => { root.uninstall-asked = true; }
                 }
                 AccentButton {
                     text: @tr("Undo newest");
@@ -191,6 +192,38 @@ export component HistoryWindow inherits Window {
                     enabled: root.rows.length > 0 && root.edit-mode && !root.busy;
                     clicked => { root.undo(); }
                 }
+        }
+    }
+
+    if root.uninstall-asked: Dialog {
+        width: root.width;
+        height: root.height;
+        title: @tr("Uninstall “{}”?", root.group);
+        panel-width: 480px;
+        fit-content: true;
+        close => { root.uninstall-asked = false; }
+        Text {
+            text: @tr("All changes this package made are undone.");
+            wrap: word-wrap;
+            color: Theme.text;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.space-s;
+            Button {
+                text: @tr("Cancel");
+                clicked => { root.uninstall-asked = false; }
+            }
+            AccentButton {
+                text: @tr("Uninstall");
+                clicked => {
+                    root.uninstall-asked = false;
+                    root.uninstall(root.group);
+                }
+            }
         }
     }
 

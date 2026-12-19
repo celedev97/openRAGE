@@ -3,10 +3,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use rage_crypto::GtaVKeys;
 use rage_formats::awc::Awc;
 use rage_rpf::vfs::Node;
+
+pub mod replace;
 
 pub fn is_audio(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".awc")
@@ -37,4 +39,11 @@ pub fn parse(data: Vec<u8>, keys: Option<&GtaVKeys>) -> Result<Awc> {
     let has_key = keys.is_some_and(|k| k.awc_key.is_some());
     let decrypt: Option<rage_formats::awc::Decrypt> = if has_key { Some(&decrypt) } else { None };
     Ok(Awc::parse(data, decrypt)?)
+}
+
+/// The openFormats files of a GTA V container (`name`: its file name): its folder of WAVs and clips, and the `.oac`
+/// last. Written with [`crate::openformats::write_files`].
+pub fn export_oac(awc: &Awc, name: &str) -> Result<Vec<rage_formats::openformats::ExportedFile>> {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    rage_formats::oac::export_awc(awc, stem).with_context(|| format!("cannot export {name} to openFormats"))
 }

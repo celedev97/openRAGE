@@ -2,13 +2,13 @@
 //! game defines, read from its own metadata files, and the preview pictures
 //! made from their models ahead of time.
 
-use std::path::Path;
-use std::sync::Arc;
-
-use rage_crypto::GtaVKeys;
-
 pub mod dress;
+pub mod game;
+pub mod gta4;
+pub mod gta5;
+pub mod gta6;
 pub mod modded;
+pub mod packs;
 pub mod paint;
 pub mod peds;
 pub mod props;
@@ -21,23 +21,16 @@ pub mod weapons;
 #[cfg(test)]
 mod tests;
 
-/// The DLC pack a file of the game belongs to: the folder name after `dlcpacks/`
+pub use game::{GAMES, GTA5, catalogue, game_of, load, source, supported_games, supports};
+pub use rage_core::game::Game;
+
+/// The DLC pack a file of GTA V belongs to: the folder name after `dlcpacks/`
 /// (`mpchristmas2017`), or `None` for the base game and its updates.
 pub fn dlc_pack(path: &str) -> Option<&str> {
     let lower = path.to_ascii_lowercase();
     let start = lower.find("dlcpacks/")? + "dlcpacks/".len();
     let len = path[start..].find('/').unwrap_or(path.len() - start);
     Some(&path[start..start + len]).filter(|name| !name.is_empty())
-}
-
-/// The games the asset explorer has catalogues for, as the page names them.
-/// [`supports`] tells them apart; keep both in step.
-pub const SUPPORTED_GAMES: [&str; 1] = ["GTA V"];
-
-/// Whether the asset explorer has catalogues for the game in `game_dir`:
-/// GTA V (Legacy and Enhanced) so far, not RDR2, GTA IV or GTA VI.
-pub fn supports(game_dir: &Path) -> bool {
-    crate::detect::is_gta5_dir(game_dir) && !crate::detect::is_rdr2_dir(game_dir) && !crate::gta4::is_gta4_dir(game_dir)
 }
 
 /// The kinds of asset the explorer lists.
@@ -79,8 +72,10 @@ impl Category {
 pub type Stat = (&'static str, String, &'static str);
 
 /// One entry of a catalogue as the asset explorer shows it, whatever its kind.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Asset {
+    /// The game it belongs to; its pictures are kept under that game's name.
+    pub game: Game,
     pub category: Category,
     /// The game's name of it (`adder`, `WEAPON_PISTOL`, `a_m_y_hipster_01`).
     pub name: String,
@@ -109,18 +104,57 @@ pub struct Asset {
     pub paint: Option<paint::Paint>,
 }
 
+impl Default for Asset {
+    fn default() -> Self {
+        Self {
+            game: GTA5,
+            category: Category::default(),
+            name: String::new(),
+            title: String::new(),
+            class: String::new(),
+            info: String::new(),
+            model_path: None,
+            older_models: Vec::new(),
+            meta_path: String::new(),
+            ids: Vec::new(),
+            stats: Vec::new(),
+            fields: Vec::new(),
+            extra: Vec::new(),
+            paint: None,
+        }
+    }
+}
+
 impl Asset {
-    /// The game's hash of its name (`joaat`, lower case).
+    /// The game's hash of its name (`joaat`, lower case). A name that is only
+    /// known as its hash (`hash_0E0E822D`) is that hash.
     pub fn hash(&self) -> u32 {
-        rage_core::hash::joaat(&self.name.to_ascii_lowercase())
+        let known = self.name.strip_prefix("hash_").filter(|digits| digits.len() == 8);
+        known
+            .and_then(|digits| u32::from_str_radix(digits, 16).ok())
+            .unwrap_or_else(|| rage_core::hash::joaat(&self.name.to_ascii_lowercase()))
     }
 
-    /// The DLC pack it comes from (see [`dlc_pack`]): that of the file that
-    /// defines it, else that of its model (props without an archetype).
+    /// The 64-bit hash a name stands for that is only known as it
+    /// (`hash_0123456789ABCDEF`, GTA VI's entries without a name). Its 32-bit
+    /// name hash is not known: [`Asset::hash`] is then only that of the text.
+    pub fn long_hash(&self) -> Option<u64> {
+        let digits = self.name.strip_prefix("hash_").filter(|digits| digits.len() == 16)?;
+        u64::from_str_radix(digits, 16).ok()
+    }
+
+    /// The DLC pack or episode it comes from (see [`game::Source::dlc`]): that
+    /// of the file that defines it, else that of its model (props without an
+    /// archetype).
     pub fn dlc(&self) -> Option<&str> {
         let path =
             if self.meta_path.is_empty() { self.model_path.as_deref().unwrap_or_default() } else { &self.meta_path };
-        dlc_pack(path)
+        self.source().dlc(path)
+    }
+
+    /// The module that knows its game.
+    pub fn source(&self) -> &'static dyn game::Source {
+        source(self.game).expect("an asset belongs to a game with catalogues")
     }
 
     /// Its model files, the newest first.
@@ -136,16 +170,6 @@ pub(crate) fn file_rows(model: Option<&String>, meta: &str) -> Vec<(String, Stri
         rows.push(("meta".to_owned(), meta.to_owned()));
     }
     rows
-}
-
-/// The `category` assets of the GTA V game in `game_dir`, sorted by name.
-pub fn catalogue(category: Category, game_dir: &Path, keys: Option<Arc<GtaVKeys>>) -> Vec<Asset> {
-    match category {
-        Category::Vehicles => vehicles::catalogue(game_dir, keys).into_iter().map(vehicles::asset).collect(),
-        Category::Weapons => weapons::catalogue(game_dir, keys),
-        Category::Peds => peds::catalogue(game_dir, keys),
-        Category::Props => props::catalogue(game_dir, keys),
-    }
 }
 
 /// `VC_OFF_ROAD` → `off road`, `VEHICLE_TYPE_CAR` → `car`: an enum value

@@ -1,5 +1,5 @@
 //! UI test with Slint's testing backend (no display needed): what the context menu of a row offers for
-//! deleting, for a file on disk and for several entries marked in an archive.
+//! deleting, for a file on disk and for several entries marked in an archive, and for exporting textures.
 
 use openrage_ui::{AppWindow, FileRow, ListLine};
 
@@ -83,4 +83,20 @@ fn one_archive_entry_is_simply_deleted() {
     ui.set_archive_mode(true);
     right_click(&ui, "a.txt");
     assert!(shows(&ui, "Delete"));
+}
+
+#[test]
+fn textures_of_a_dictionary_export_to_png_and_dds_also_several_together() {
+    let texture = |name: &str, marked: bool| FileRow {
+        exports: ModelRc::new(VecModel::from(vec!["export:png".into(), "export:dds".into()])),
+        ..row(name, false, marked)
+    };
+    for marked in [false, true] {
+        let ui = window(vec![texture("alpha", marked), texture("beta", marked)]);
+        ui.set_texture_mode(true);
+        ui.set_marked_count(if marked { 2 } else { 0 });
+        assert!(!shows(&ui, "Export to PNG…") && !shows(&ui, "Export to DDS…"));
+        right_click(&ui, "alpha");
+        assert!(shows(&ui, "Export to PNG…") && shows(&ui, "Export to DDS…"), "several: {marked}");
+    }
 }

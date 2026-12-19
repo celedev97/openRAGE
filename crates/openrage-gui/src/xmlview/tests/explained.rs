@@ -148,6 +148,7 @@ fn the_tree_filter_finds_a_name_where_only_its_hash_is_written() {
 }
 
 #[test]
+#[cfg_attr(feature = "live-ui", ignore = "windows read at run time copy every row")]
 fn names_are_resolved_only_for_what_is_shown() {
     let ui = main_window();
     let (services, count) = counting();

@@ -1074,11 +1074,11 @@ fn prop_dictionaries(game: &Path, ep: &str, model: &str) -> Vec<String> {
         .collect()
 }
 
-/// Paints a GTA IV vehicle: its `gta_vehicle_paint1` to `…paint3`
-/// materials take the colours 1 to 3.
+/// Paints a GTA IV vehicle: its `gta_vehicle_paint1` materials take the first
+/// colour, `…paint2` the second (the reader names them so, see `wdr`).
 pub fn paint(model: &crate::models::LoadedModel, look: &mut crate::models::Look, colours: &[[f32; 3]; 3]) {
     for (slot, l) in model.materials.iter().zip(look.materials.iter_mut()) {
-        for (k, c) in colours.iter().enumerate() {
+        for (k, c) in colours.iter().take(2).enumerate() {
             if slot.name_hash == rage_core::hash::joaat(&format!("gta_vehicle_paint{}", k + 1)) {
                 l.tint = [c[0], c[1], c[2], 1.0];
             }

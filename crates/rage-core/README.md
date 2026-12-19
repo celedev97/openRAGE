@@ -6,6 +6,7 @@ Shared primitives for the RAGE engine file-format crates of
 * `hash`: Jenkins one-at-a-time (`joaat`) hashes as used for names in RAGE games.
 * `bytes`: bounds-checked little- and big-endian reads (`LeRead`, `BeRead`,
   `Cursor`) that return `None` instead of panicking, and `f16_to_f32`.
+* `game`: the games OpenRAGE opens and telling them apart by the files of a game folder.
 * `io`: positional file reads that work on Unix and Windows.
 * `text`: small text helpers shared by the format crates.
 

@@ -13,18 +13,20 @@
 //!   radius `0x80`, length of the straight part `0x90`.
 //! * Box, geometry, BVH (polyhedra): polygons `0x8C` (32 bytes: normal,
 //!   area — whose lowest byte is the polygon's material index — then four u16
-//!   vertex indices and four neighbours; a fourth index of 0 off the
-//!   polygon's plane makes it a triangle), quantum `0x90`, offset `0xA0`,
+//!   vertex indices and four neighbours; a fourth index of 0 makes it a
+//!   triangle), quantum `0x90`, offset `0xA0`,
 //!   vertices `0xB0` (3 × i16, × quantum + offset), vertex count `0xC8`,
 //!   polygon count `0xCC`; geometry and BVH: materials `0xD0` (u32 each,
 //!   type in the low byte), material count `0xD8`.
 //! * Composite: children `0x80`, matrices `0x84` (4 × 4 floats: axes then
 //!   translation, w components unused), child count `0x90` (u16).
+//!
+//! Written by [`crate::wbn_write`].
 
 use rage_resource::{Resource, ResourceError};
 
 use crate::drawable::Drawable;
-use crate::geometry::{Builder, add, dot, sub};
+use crate::geometry::{Builder, add, sub};
 use crate::math::{self, Mat4};
 use crate::ybn::{Stats, child_transform, f32_at, finish, quantized_vertices};
 
@@ -140,8 +142,6 @@ impl Walk<'_> {
     }
 
     fn polygon(&mut self, shape: &Polys, p: &[u8; 32]) {
-        let f = |o: usize| f32::from_le_bytes([p[o], p[o + 1], p[o + 2], p[o + 3]]);
-        let normal = [f(0), f(4), f(8)];
         let material = shape.types.get(p[12] as usize).copied().unwrap_or(shape.types[0]);
         let idx = [16, 18, 20, 22].map(|o| u16::from_le_bytes([p[o], p[o + 1]]) as usize);
         let v = |k: usize| shape.verts.get(idx[k]);
@@ -150,10 +150,9 @@ impl Walk<'_> {
         };
         self.b.triangle(material, shape.m, [a, c, d]);
         self.stats.triangles += 1;
-        // A fourth index of 0 that is off the polygon's plane marks a triangle; so does a fourth
-        // corner that repeats the first or third (the second triangle would be degenerate).
-        let on_plane = dot(normal, sub(e, a)).abs() < 0.05 * dot(sub(d, a), sub(d, a)).sqrt().max(1.0);
-        if idx[3] != idx[0] && idx[3] != idx[2] && (idx[3] != 0 || on_plane) {
+        // A fourth index of 0 marks a triangle (in all of the game's five million the area is that
+        // of the first three corners); so does a fourth corner that repeats the first or third.
+        if idx[3] != 0 && idx[3] != idx[0] && idx[3] != idx[2] {
             self.b.triangle(material, shape.m, [a, d, e]);
             self.stats.triangles += 1;
         }

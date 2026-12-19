@@ -135,6 +135,7 @@ pub(crate) fn open_at(ui: &AppWindow, vpath: &str, select: Option<&str>) {
         return;
     }
     let list = container_window::list(vpath);
+    let loading = loading::file(ui, vpath);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let dict = list().and_then(|listing| match listing.location {
@@ -142,7 +143,10 @@ pub(crate) fn open_at(ui: &AppWindow, vpath: &str, select: Option<&str>) {
             _ => Err("This file is not a texture dictionary.".to_owned()),
         });
         let thumbs_of = dict.as_ref().ok().map(Arc::clone);
-        let _ = weak.upgrade_in_event_loop(move |win| loaded(&win, id, dict));
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            loaded(&win, id, dict);
+            drop(loading);
+        });
         // The pictures of the grid view come after the list.
         let Some(dict) = thumbs_of else { return };
         let thumbs: Vec<Option<Rgba>> =
@@ -302,8 +306,7 @@ fn export(win: &TextureWindow, state: &Shared, all: bool) {
     let png = win.get_export_format() == 1;
     let weak = win.as_weak();
     std::thread::spawn(move || {
-        let title = if png { "Save PNG to folder" } else { "Export DDS to folder" };
-        let Some(out) = rfd::FileDialog::new().set_title(title).pick_folder() else { return };
+        let Some(out) = rfd::FileDialog::new().set_title(export_title(png)).pick_folder() else { return };
         let one = picked.map(|i| [i]);
         let chosen = if all { None } else { one.as_ref().map(|i| i.as_slice()) };
         let msg = write_textures(&dict, chosen, &out, &container_window::stem(&vpath), png);

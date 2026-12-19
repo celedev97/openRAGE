@@ -1,5 +1,5 @@
 //! GTA IV audio (the entries of the RPF3 audio archives, `pc/audio/sfx/*.rpf`):
-//! streamed sounds (music, cutscenes) decoded to PCM.
+//! streamed sounds (music, cutscenes) and banks of sounds ([`SoundFile`]), read and written.
 //!
 //! Layout of a streamed file (little endian on the PC):
 //!
@@ -20,6 +20,10 @@
 //! The layout follows vgmstream's `rage_aud` reader and SparkIV.
 
 use crate::awc::Pcm;
+
+mod write;
+
+pub use write::{Sound, SoundFile};
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -131,7 +135,7 @@ const STEPS: [i32; 89] = [
 const INDEX: [i32; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
 
 /// IMA ADPCM state of one channel.
-#[derive(Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Ima {
     predictor: i32,
     index: i32,
@@ -154,6 +158,23 @@ impl Ima {
             if nibble & 8 != 0 { self.predictor - diff } else { self.predictor + diff }.clamp(-32768, 32767);
         self.index = (self.index + INDEX[(nibble & 7) as usize]).clamp(0, 88);
         self.predictor as i16
+    }
+
+    /// The 4 bits that come closest to `sample` next; the state goes on as a decoder's.
+    fn encode(&mut self, sample: i16) -> u8 {
+        let mut step = STEPS[self.index as usize];
+        let diff = i32::from(sample) - self.predictor;
+        let mut nibble = if diff < 0 { 8 } else { 0 };
+        let mut left = diff.abs();
+        for bit in [4, 2, 1] {
+            if left >= step {
+                nibble |= bit;
+                left -= step;
+            }
+            step >>= 1;
+        }
+        self.decode(nibble);
+        nibble
     }
 }
 
@@ -211,6 +232,19 @@ fn append_ima(out: &mut Vec<i16>, state: &mut Ima, data: &[u8], count: usize) {
     }
 }
 
+/// The state every channel starts with.
+fn first_states(d: &[u8], channels: usize) -> Result<Vec<Ima>, IvaudError> {
+    let table = u64_at(d, 0x14)?;
+    (0..channels)
+        .map(|c| {
+            let at = table + channels * 0x10 + u64_at(d, table + c * 0x10)? + 0x20;
+            let size = u32_at(d, table + c * 0x10 + 0x0C)? as usize;
+            let end = (at + size.saturating_sub(0x20)).min(d.len());
+            Ok(write::first_state(d.get(at..end).unwrap_or_default()))
+        })
+        .collect()
+}
+
 /// Decodes a streamed sound: all channels, interleaved.
 pub fn decode(d: &[u8]) -> Result<Pcm, IvaudError> {
     let info = info(d)?;
@@ -221,7 +255,7 @@ pub fn decode(d: &[u8]) -> Result<Pcm, IvaudError> {
     let header = if info.channels > 3 { 0x1000 } else { 0x800 };
     let blocks = Blocks { d, codec: info.codec, header };
     let mut channels: Vec<Vec<i16>> = vec![Vec::with_capacity(info.samples); info.channels];
-    let mut states = vec![Ima::default(); info.channels];
+    let mut states = first_states(d, info.channels)?;
     let mut block = start;
     while block + header <= d.len() && blocks.append(block, &mut channels, &mut states)? {
         block += block_size;

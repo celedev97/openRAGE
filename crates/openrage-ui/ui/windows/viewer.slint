@@ -1,11 +1,12 @@
 // The ViewerWindow and what only it uses.
 // All user-visible strings go through @tr() so the UI can be translated.
 
-import { ComboBox, ListView, Palette, Slider } from "std-widgets.slint";
+import { ListView, Palette, Slider } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { ClipRow, GizmoAxis, InfoRow, PartRow } from "../types.slint";
-import { AccentButton, AxisGizmo, Button, CheckBox, ChoiceCard, Dialog, FormatIcon, IconButton, InfoValue, LineEdit, ModelControls, Notice, PillTabs, Segment, ToggleRow } from "../widgets.slint";
+import { AccentButton, AxisGizmo, Button, CheckBox, ChoiceCard, Dialog, Dropdown, FormatIcon, IconButton, InfoValue, LineEdit, ModelControls, Notice, PillTabs, Segment, ToggleRow } from "../widgets.slint";
 import { ModelTextureList, ModelTextureRow } from "../model_textures.slint";
+import { TourOverlay } from "../components/tour.slint";
 
 // A line of the viewer's help page: a heading, or keys and what they do.
 export struct HelpRow {
@@ -28,20 +29,6 @@ export struct PaintChoice {
     secondary: color,
     wheels: color,
     standard: bool,
-}
-
-// The colours of a combination side by side.
-component PaintSwatches inherits HorizontalLayout {
-    in property <PaintChoice> paint;
-    spacing: 2px;
-    for c in [root.paint.primary, root.paint.secondary, root.paint.wheels]: Rectangle {
-        width: 16px;
-        height: 16px;
-        border-radius: 3px;
-        border-width: 1px;
-        border-color: Theme.border;
-        background: c;
-    }
 }
 
 // A card of frosted glass floating over the model: behind its tint it shows the
@@ -159,7 +146,21 @@ export component ViewerWindow inherits Window {
     in property <[GizmoAxis]> gizmo;
     in property <[InfoRow]> rows;
     in property <string> mono-font: "monospace";
-    in-out property <bool> show-info: true;
+    // The details panel (F2); remembered through `info-toggled`, hidden at first.
+    in-out property <bool> show-info: false;
+    callback info-toggled(bool);
+    // Whether the panel was shown when the tour started: the tour shows it only for its step about it.
+    property <bool> info-before;
+    changed show-info => {
+        if root.tour == "" {
+            root.info-toggled(self.show-info);
+        }
+    }
+    changed tour-index => {
+        if root.tour == "viewer" {
+            root.show-info = root.info-before || root.tour-index == 3;
+        }
+    }
     // First-person camera (WASD + mouse) instead of orbiting.
     in property <bool> fly-mode;
     // The floor grid (XY plane) and the X, Y and Z axes around the model.
@@ -173,6 +174,10 @@ export component ViewerWindow inherits Window {
     in property <[PaintChoice]> paints;
     in-out property <int> paint-index: -1;
     callback paint-selected(int);
+    // GTA V vehicles with more than one livery: their texture names and the one shown.
+    in property <[string]> liveries;
+    in-out property <int> livery-index;
+    callback livery-selected(int);
     // The textures the model uses (see model_textures.slint).
     in property <[ModelTextureRow]> texture-rows;
     in property <int> textures-missing;
@@ -205,8 +210,10 @@ export component ViewerWindow inherits Window {
         root.texture-rows.length == 0,
         !root.has-skeleton
     ];
-    // The tab shown: Details while the chosen one has nothing to show.
-    out property <int> shown-tab: root.panel-hidden[root.panel-tab] ? 0 : root.panel-tab;
+    // The tab shown: the first with something to show while the chosen one has nothing.
+    out property <int> shown-tab: !root.panel-hidden[root.panel-tab] ? root.panel-tab
+        : !root.panel-hidden[0] ? 0 : !root.panel-hidden[1] ? 1 : !root.panel-hidden[2] ? 2
+        : !root.panel-hidden[3] ? 3 : !root.panel-hidden[4] ? 4 : 0;
     // Render options: the shaded model, the edges of its faces, its vertices, the collision model and the skeleton.
     in-out property <bool> geometry: true;
     in-out property <bool> edges;
@@ -244,6 +251,12 @@ export component ViewerWindow inherits Window {
     in-out property <bool> help-visible;
     in-out property <bool> hud-hidden;
     in property <[HelpRow]> help-rows;
+    // The guided tour of the viewer (`viewer` while it runs, "" otherwise) and its step; it was read to its end
+    // or skipped; no tour is to start on its own any more.
+    in-out property <string> tour;
+    in-out property <int> tour-index;
+    callback tour-done(string);
+    callback tour-all-off();
     // Numbers about the shown model (one line each).
     in property <string> stats;
     // Textures the user added, and what happened to the last one.
@@ -263,6 +276,9 @@ export component ViewerWindow inherits Window {
     callback look-along(int);
     callback export-gltf();
     callback save-png();
+    // The shown picture is a texture, which can be saved in the format the game has it in.
+    in property <bool> can-export-dds;
+    callback save-dds();
     callback close-viewer();
     callback copy-path();
     callback toggle-fly();
@@ -289,6 +305,15 @@ export component ViewerWindow inherits Window {
     init => {
         root.apply-theme();
         scope.focus();
+    }
+
+    // Shows the tour of the viewer from its first step, with everything it points at in view.
+    public function start-tour() {
+        root.help-visible = false;
+        root.hud-hidden = false;
+        root.tour-index = 0;
+        root.tour = "viewer";
+        root.info-before = root.show-info;
     }
 
     function apply-theme() {
@@ -367,54 +392,68 @@ export component ViewerWindow inherits Window {
                             color: Theme.text-muted;
                         }
                     }
-                    if root.model-mode: HorizontalLayout {
-                        spacing: 2px;
-                        alignment: center;
-                        IconButton {
-                            icon: @image-url("../icons/view-grid.svg");
-                            label: root.show-grid ? @tr("Hide grid and axes") : @tr("Show grid and axes");
-                            active: root.show-grid;
-                            tint: root.show-grid ? Theme.accent : Theme.text;
-                            clicked => {
-                                root.show-grid = !root.show-grid;
-                                root.grid-toggled(root.show-grid);
-                                scope.focus();
+                    // The view's tools (pointed at by the tour).
+                    tour-tools := HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: Theme.space-s;
+                        // The buttons are shorter than the row: centred on it, like the buttons beside them.
+                        if root.model-mode: VerticalLayout {
+                            alignment: center;
+                            HorizontalLayout {
+                                spacing: 2px;
+                                alignment: center;
+                                IconButton {
+                                    icon: @image-url("../icons/view-grid.svg");
+                                    label: root.show-grid ? @tr("Hide grid and axes") : @tr("Show grid and axes");
+                                    active: root.show-grid;
+                                    tint: root.show-grid ? Theme.accent : Theme.text;
+                                    clicked => {
+                                        root.show-grid = !root.show-grid;
+                                        root.grid-toggled(root.show-grid);
+                                        scope.focus();
+                                    }
+                                }
+                                IconButton {
+                                    icon: @image-url("../icons/reset-view.svg");
+                                    label: @tr("Reset view");
+                                    clicked => {
+                                        root.reset-view();
+                                        scope.focus();
+                                    }
+                                }
+                                IconButton {
+                                    icon: @image-url("../icons/help.svg");
+                                    label: @tr("Help (F1)");
+                                    active: root.help-visible;
+                                    tint: root.help-visible ? Theme.accent : Theme.text;
+                                    clicked => {
+                                        root.help-visible = !root.help-visible;
+                                        scope.focus();
+                                    }
+                                }
                             }
                         }
-                        IconButton {
-                            icon: @image-url("../icons/reset-view.svg");
-                            label: @tr("Reset view");
-                            clicked => {
-                                root.reset-view();
-                                scope.focus();
-                            }
+                        if root.model-mode: Rectangle {
+                            width: 1px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                            background: Theme.border;
                         }
-                        IconButton {
-                            icon: @image-url("../icons/help.svg");
-                            label: @tr("Help (F1)");
-                            active: root.help-visible;
-                            tint: root.help-visible ? Theme.accent : Theme.text;
-                            clicked => {
-                                root.help-visible = !root.help-visible;
-                                scope.focus();
-                            }
+                        if root.model-mode: Button {
+                            text: @tr("Export…");
+                            icon: @image-url("../icons/export.svg");
+                            clicked => { root.export-open = true; }
+                        }
+                        if !root.model-mode: Button {
+                            text: @tr("Export to PNG…");
+                            icon: @image-url("../icons/image.svg");
+                            clicked => { root.save-png(); }
                         }
                     }
-                    if root.model-mode: Rectangle {
-                        width: 1px;
-                        height: 22px;
-                        y: (parent.height - self.height) / 2;
-                        background: Theme.border;
-                    }
-                    if root.model-mode: Button {
-                        text: @tr("Export…");
-                        icon: @image-url("../icons/export.svg");
-                        clicked => { root.export-open = true; }
-                    }
-                    if !root.model-mode: Button {
-                        text: @tr("Save PNG…");
+                    if root.can-export-dds: Button {
+                        text: @tr("Export to DDS…");
                         icon: @image-url("../icons/image.svg");
-                        clicked => { root.save-png(); }
+                        clicked => { root.save-dds(); }
                     }
                     Button {
                         text: @tr("Details (F2)");
@@ -492,7 +531,9 @@ export component ViewerWindow inherits Window {
                         y: Theme.space-m;
                     }
                     // What is drawn, top right: one row per switch with its key.
-                    if root.model-mode && !root.hud-hidden: GlassCard {
+                    // Not `if`, so that the tour can point at it.
+                    tour-toggles := GlassCard {
+                        visible: root.model-mode && !root.hud-hidden;
                         fill: root.background-index == 4 ? #d8dadd : root.stage-fill;
                         backdrop: root.backdrop;
                         stage-width: area.width;
@@ -556,7 +597,8 @@ export component ViewerWindow inherits Window {
                         }
                     }
                     // Shading and background, bottom centre.
-                    if root.model-mode && !root.hud-hidden: GlassCard {
+                    tour-look := GlassCard {
+                        visible: root.model-mode && !root.hud-hidden;
                         fill: root.background-index == 4 ? #d8dadd : root.stage-fill;
                         backdrop: root.backdrop;
                         stage-width: area.width;
@@ -666,6 +708,10 @@ export component ViewerWindow inherits Window {
                                     vertical-alignment: center;
                                     color: Theme.text;
                                 }
+                                if root.model-mode: Button {
+                                    text: @tr("Tour of this view");
+                                    clicked => { root.start-tour(); }
+                                }
                             }
                             ListView {
                                 vertical-stretch: 1;
@@ -737,13 +783,22 @@ export component ViewerWindow inherits Window {
                                 activated => { root.export-open = true; }
                             }
                             if !root.model-mode: MenuItem {
-                                title: @tr("Save PNG…");
+                                title: @tr("Export to PNG…");
                                 icon: @image-url("../icons/menu/image.svg");
                                 activated => { root.save-png(); }
+                            }
+                            if root.can-export-dds: MenuItem {
+                                title: @tr("Export to DDS…");
+                                icon: @image-url("../icons/menu/image.svg");
+                                activated => { root.save-dds(); }
                             }
                             MenuItem {
                                 title: root.show-info ? @tr("Hide details") : @tr("Show details");
                                 activated => { root.show-info = !root.show-info; }
+                            }
+                            if root.model-mode: MenuItem {
+                                title: @tr("Tour of this view");
+                                activated => { root.start-tour(); }
                             }
                             MenuSeparator { }
                             MenuItem {
@@ -813,11 +868,11 @@ export component ViewerWindow inherits Window {
                                         vertical-alignment: center;
                                         color: Theme.text-muted;
                                     }
-                                    ComboBox {
-                                        horizontal-stretch: 1;
+                                    Dropdown {
+                                        label: @tr("Outfit");
                                         model: root.outfits;
                                         current-index <=> root.outfit-index;
-                                        selected => { root.outfit-selected(self.current-index); }
+                                        selected(i) => { root.outfit-selected(i); }
                                     }
                                 }
                                 if root.outfit-status != "": Text {
@@ -886,44 +941,37 @@ export component ViewerWindow inherits Window {
                                         vertical-alignment: center;
                                         color: Theme.text-muted;
                                     }
-                                    paint-button := Rectangle {
-                                        horizontal-stretch: 1;
-                                        height: 32px;
-                                        border-radius: Theme.radius-s;
-                                        border-width: 1px;
-                                        border-color: paint-ta.has-hover ? Theme.text-muted : Theme.border;
-                                        background: paint-ta.has-hover ? Theme.hover : transparent;
-                                        accessible-role: combobox;
-                                        accessible-label: @tr("Colour combination");
-                                        accessible-value: @tr("Combination {} of {}", root.paint-index + 1, root.paints.length);
-                                        paint-ta := TouchArea {
-                                            clicked => { paint-popup.show(); }
+                                    Dropdown {
+                                        label: @tr("Colour combination");
+                                        heading: @tr("Colour combinations of the game");
+                                        count: root.paints.length;
+                                        current-index <=> root.paint-index;
+                                        text: root.paint-index >= 0
+                                            ? @tr("Combination {} of {}", root.paint-index + 1, root.paints.length)
+                                            : @tr("Own colours");
+                                        text-of(i) => {
+                                            return root.paints[i].standard ? @tr("Combination {} (default)", i + 1) : @tr("Combination {}", i + 1);
                                         }
-                                        HorizontalLayout {
-                                            padding-left: Theme.space-s;
-                                            padding-right: Theme.space-s;
-                                            spacing: Theme.space-s;
-                                            if root.paint-index >= 0 && root.paint-index < root.paints.length: VerticalLayout {
-                                                alignment: center;
-                                                PaintSwatches {
-                                                    paint: root.paints[root.paint-index];
-                                                }
-                                            }
-                                            Text {
-                                                horizontal-stretch: 1;
-                                                text: root.paint-index >= 0
-                                                    ? @tr("Combination {} of {}", root.paint-index + 1, root.paints.length)
-                                                    : @tr("Own colours");
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                                color: Theme.text;
-                                            }
-                                            Text {
-                                                text: "▾";
-                                                vertical-alignment: center;
-                                                color: Theme.text-muted;
-                                            }
+                                        swatches-of(i) => {
+                                            return i >= 0 && i < root.paints.length
+                                                ? [root.paints[i].primary, root.paints[i].secondary, root.paints[i].wheels]
+                                                : [];
                                         }
+                                        selected(i) => { root.paint-selected(i); }
+                                    }
+                                }
+                                if root.liveries.length > 1: HorizontalLayout {
+                                    spacing: Theme.space-s;
+                                    Text {
+                                        text: @tr("Livery");
+                                        vertical-alignment: center;
+                                        color: Theme.text-muted;
+                                    }
+                                    Dropdown {
+                                        label: @tr("Livery");
+                                        model: root.liveries;
+                                        current-index <=> root.livery-index;
+                                        selected(i) => { root.livery-selected(i); }
                                     }
                                 }
                                 Text {
@@ -1165,11 +1213,12 @@ export component ViewerWindow inherits Window {
                                                 font-size: Theme.font-small;
                                                 color: Theme.text-muted;
                                             }
-                                            ComboBox {
+                                            Dropdown {
                                                 width: 90px;
+                                                label: @tr("Speed");
                                                 model: ["0.25×", "0.5×", "1×", "2×"];
                                                 current-index <=> root.anim-speed-index;
-                                                selected => { root.anim-speed(self.current-index); }
+                                                selected(i) => { root.anim-speed(i); }
                                             }
                                             CheckBox {
                                                 text: @tr("Loop");
@@ -1348,55 +1397,93 @@ export component ViewerWindow inherits Window {
         }
     }
 
-    paint-popup := PopupWindow {
-        x: root.width - 340px;
-        y: 110px;
-        width: 300px;
-        Rectangle {
-            background: Theme.popup;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: Theme.border;
-            drop-shadow-blur: 16px;
-            drop-shadow-color: Theme.shadow;
-            VerticalLayout {
-                padding: Theme.space-s;
-                spacing: 2px;
-                Text {
-                    text: @tr("Colour combinations of the game");
-                    font-weight: 600;
-                    color: Theme.text;
-                }
-                for p[i] in root.paints: Rectangle {
-                    height: 32px;
-                    border-radius: Theme.radius-s;
-                    background: i == root.paint-index ? Theme.selection : (choice-ta.has-hover ? Theme.hover : transparent);
-                    choice-ta := TouchArea {
-                        clicked => {
-                            root.paint-index = i;
-                            root.paint-selected(i);
-                            paint-popup.close();
-                        }
-                    }
-                    HorizontalLayout {
-                        padding-left: Theme.space-s;
-                        padding-right: Theme.space-s;
-                        spacing: Theme.space-s;
-                        VerticalLayout {
-                            alignment: center;
-                            PaintSwatches {
-                                paint: p;
-                            }
-                        }
-                        Text {
-                            horizontal-stretch: 1;
-                            text: p.standard ? @tr("Combination {} (default)", i + 1) : @tr("Combination {}", i + 1);
-                            vertical-alignment: center;
-                            color: i == root.paint-index ? Theme.selection-text : Theme.text;
-                        }
-                    }
-                }
-            }
+    // The guided tour of the viewer (help page, right-click menu; once on its own for the first model).
+    if root.tour == "viewer": TourOverlay {
+        index <=> root.tour-index;
+        steps: [
+            {
+                icon: @image-url("../icons/model.svg"),
+                title: @tr("Look around"),
+                body: @tr("Move around the model with the mouse."),
+                points: [
+                    { label: @tr("Drag"), text: @tr("rotate") },
+                    { label: @tr("Scroll"), text: @tr("zoom") },
+                    { keys: ["R"], label: @tr("or double-click"), text: @tr("reset the view") },
+                    { keys: ["C"], text: @tr("fly camera, moved with W A S D") },
+                    { label: @tr("Right-click"), text: @tr("front, side and top views") },
+                ],
+                x: area.absolute-position.x, y: area.absolute-position.y, width: area.width, height: area.height,
+            },
+            {
+                icon: @image-url("../icons/sun.svg"),
+                title: @tr("How it is drawn"),
+                body: @tr("Shading and background; OpenRAGE keeps your choice."),
+                points: [
+                    { label: @tr("Standard, Studio, Unlit"), text: @tr("lit as in the game or plainly") },
+                    { label: @tr("Clay, Normals, UV"), text: @tr("check the shape and the texture layout") },
+                    { label: @tr("Swatches"), text: @tr("the background colour") },
+                ],
+                x: tour-look.absolute-position.x, y: tour-look.absolute-position.y, width: tour-look.width, height: tour-look.height,
+            },
+            {
+                icon: @image-url("../icons/view-grid.svg"),
+                title: @tr("What is shown"),
+                body: @tr("Switch parts of the picture on and off; the letters are their keys."),
+                points: [
+                    { label: @tr("Geometry, edges, points"), text: @tr("the surface and its wireframe") },
+                    { label: @tr("Bounds, skeleton"), text: @tr("collision and bones") },
+                    { label: @tr("Detail"), text: @tr("load a model with less detail") },
+                ],
+                x: tour-toggles.absolute-position.x, y: tour-toggles.absolute-position.y, width: tour-toggles.width, height: tour-toggles.height,
+            },
+            {
+                icon: @image-url("../icons/panel-right.svg"),
+                title: @tr("Details, parts and materials"),
+                body: @tr("The panel shows what the file holds."),
+                points: [
+                    { label: @tr("Parts"), text: @tr("hide parts, pick outfits") },
+                    { label: @tr("Materials"), text: @tr("paint colours") },
+                    { label: @tr("Animation"), text: @tr("play clips on peds and rigged models") },
+                    { keys: ["F2"], text: @tr("hide or show the panel") },
+                ],
+                // The panel lies right of the picture, 1px further.
+                x: area.absolute-position.x + area.width + 1px, y: area.absolute-position.y,
+                width: root.show-info ? 400px : 0px, height: area.height,
+            },
+            {
+                icon: @image-url("../icons/export.svg"),
+                title: @tr("Tools"),
+                body: @tr("Grid, view reset, help and export."),
+                points: [
+                    { label: @tr("Export"), text: @tr("glTF (.glb) for Blender and other 3D programs") },
+                    { label: @tr("Save PNG"), text: @tr("a picture of the view") },
+                    { keys: ["F1"], text: @tr("help with all keys") },
+                ],
+                x: tour-tools.absolute-position.x, y: tour-tools.absolute-position.y, width: tour-tools.width, height: tour-tools.height,
+            },
+            {
+                icon: @image-url("../icons/help.svg"),
+                title: @tr("This tour again"),
+                body: @tr("You can always come back to this tour."),
+                points: [
+                    { keys: ["F1"], text: @tr("the help page has Tour of this view") },
+                    { label: @tr("Right-click"), text: @tr("so does the menu") },
+                    { keys: ["Esc"], text: @tr("closes the viewer") },
+                ],
+                x: 0, y: 0, width: 0, height: 0,
+            },
+        ];
+        done => {
+            root.show-info = root.info-before;
+            root.tour = "";
+            root.tour-done("viewer");
+            scope.focus();
+        }
+        all-off => {
+            root.show-info = root.info-before;
+            root.tour = "";
+            root.tour-all-off();
+            scope.focus();
         }
     }
 }

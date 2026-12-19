@@ -105,11 +105,45 @@ pub(crate) fn pso_round_trip(data: &[u8], rdr2: bool) -> Result<PsoRoundTrip, St
 }
 
 check_stats! {
-    /// Per worker: PSO files identical, with the same XML, not fully readable.
+    /// Per worker: PSO files identical, with the same XML, not fully readable;
+    /// meta resources with the same blocks, with the same content.
     PsoCounts {
         same: usize,
         xml: usize,
         unreadable: usize,
+        meta_same: usize,
+        meta_content: usize,
+    }
+}
+
+/// Writes a meta resource anew from its own XML and compares everything it
+/// holds; true if its blocks are the same too.
+fn meta_round_trip(data: &[u8]) -> Result<bool> {
+    use rage_formats::meta;
+    let res = rage_resource::Resource::from_rsc7(data)?;
+    let original = meta::parse(&res)?;
+    let (xml, _) = original.to_xml_with_limit(usize::MAX);
+    let written = rewritten(&res, &xml)?;
+    if written.content()? != original.content()? || written.name != original.name {
+        bail!("the content differs");
+    }
+    if written.to_xml_with_limit(usize::MAX) != (xml, Vec::new()) {
+        bail!("the XML differs");
+    }
+    Ok(written.same_blocks(&original))
+}
+
+/// The meta resource `res` written anew from `xml`, as read back.
+fn rewritten(res: &rage_resource::Resource, xml: &str) -> Result<rage_formats::meta::Meta> {
+    use rage_formats::meta;
+    Ok(meta::parse(&rage_resource::Resource::from_rsc7(&meta::from_xml(res, xml)?)?)?)
+}
+
+fn check_meta_resource(data: &[u8], p: &str, c: &mut PsoCounts) {
+    match meta_round_trip(data) {
+        Ok(true) => c.meta_same += 1,
+        Ok(false) => c.meta_content += 1,
+        Err(e) => c.errors.push(format!("{p}: {e:#}")),
     }
 }
 
@@ -118,6 +152,9 @@ fn check_pso(a: &Rpf7, id: EntryId, p: &str, c: &mut PsoCounts) {
         Ok(d) => d,
         Err(err) => return c.errors.push(format!("{p}: {err}")),
     };
+    if data.starts_with(b"RSC7") {
+        return check_meta_resource(&data, p, c);
+    }
     if !rage_formats::pso::is_pso(&data) {
         return;
     }
@@ -129,22 +166,25 @@ fn check_pso(a: &Rpf7, id: EntryId, p: &str, c: &mut PsoCounts) {
     }
 }
 
-pub(crate) fn cmd_verify_pso_rebuild(game_dir: &Path, within: &str, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
+pub(crate) fn cmd_verify_meta_rebuild(game_dir: &Path, within: &str, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
     let starts = archive_roots(game_dir, within, keys)?;
     let started = Instant::now();
     let (t, errors) = check_entries(
         &starts,
-        |e| {
-            !(e.is_dir() || e.is_archive() || e.resource_version().is_some())
-                && openrage_app::metadata::is_metadata(&e.name)
-        },
+        |e| !(e.is_dir() || e.is_archive()) && openrage_app::metadata::is_metadata(&e.name),
         check_pso,
     );
     print_failures(&errors, 40);
     outln!(
+        "{} meta resources: {} written anew with the same blocks, {} with the same content in other blocks",
+        t.meta_same + t.meta_content,
+        t.meta_same,
+        t.meta_content
+    );
+    outln!(
         "{} PSO files: {} identical, {} with other bytes but the same XML, {} not fully readable \
-         (skipped), {} errors ({:.1}s)",
-        t.same + t.xml + t.unreadable + errors.len(),
+         (skipped); {} errors in all ({:.1}s)",
+        t.same + t.xml + t.unreadable,
         t.same,
         t.xml,
         t.unreadable,
@@ -152,7 +192,7 @@ pub(crate) fn cmd_verify_pso_rebuild(game_dir: &Path, within: &str, keys: Option
         started.elapsed().as_secs_f32()
     );
     if !errors.is_empty() {
-        bail!("{} PSO files do not convert back", errors.len());
+        bail!("{} files do not convert back", errors.len());
     }
     Ok(())
 }

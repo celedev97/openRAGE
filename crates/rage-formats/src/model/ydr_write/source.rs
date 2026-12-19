@@ -3,7 +3,7 @@
 
 use rage_resource::{Resource, ResourceError};
 
-use super::bad;
+use super::{bad, legacy};
 
 /// A geometry of the template to copy for one shader.
 pub(super) struct TemplateGeometry {
@@ -19,7 +19,7 @@ pub(super) struct TemplateGeometry {
 }
 
 /// The slots of a vertex declaration that hold something.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Layout {
     /// (slot, byte offset, DXGI format)
     pub(super) slots: Vec<(usize, usize, u8)>,
@@ -27,11 +27,12 @@ pub(super) struct Layout {
 
 pub(super) fn format_size(format: u8) -> Option<usize> {
     Some(match format {
-        2 => 16,                // R32G32B32A32_FLOAT
-        6 => 12,                // R32G32B32_FLOAT
-        10 => 8,                // R16G16B16A16_FLOAT
-        16 => 8,                // R32G32_FLOAT
-        24 | 28 | 30 | 34 => 4, // R10G10B10A2_UNORM, R8G8B8A8_UNORM, R8G8B8A8_UINT, R16G16_FLOAT
+        2 => 16, // R32G32B32A32_FLOAT
+        6 => 12, // R32G32B32_FLOAT
+        10 => 8, // R16G16B16A16_FLOAT
+        16 => 8, // R32G32_FLOAT
+        // R10G10B10A2_UNORM, R8G8B8A8_UNORM, _UINT, _SNORM, R16G16_FLOAT, R32_FLOAT
+        24 | 28 | 30 | 31 | 34 | 41 => 4,
         _ => return None,
     })
 }
@@ -82,11 +83,10 @@ fn skinned_layout(
     res: &Resource,
     geometry: u64,
     table: u64,
-    decl: u64,
-    stride: usize,
+    layout: Result<Layout, ResourceError>,
 ) -> Result<Option<LayoutAndBones>, ResourceError> {
     // Skinned geometries this writer cannot fill are skipped.
-    let Ok(layout) = read_layout(res, decl, stride) else { return Ok(None) };
+    let Ok(layout) = layout else { return Ok(None) };
     let blend = |slot, format| layout.slots.iter().any(|&(s, _, f)| s == slot && f == format);
     let count = res.u16(geometry + 0x72)? as u64;
     if table == 0 || count == 0 || count > 256 || !blend(16, 28) || !blend(20, 30) {
@@ -97,11 +97,20 @@ fn skinned_layout(
 }
 
 /// The layout of an unskinned geometry (one without a bone table).
-fn fixed_layout(res: &Resource, table: u64, decl: u64, stride: usize) -> Result<Option<LayoutAndBones>, ResourceError> {
+fn fixed_layout(table: u64, layout: Result<Layout, ResourceError>) -> Result<Option<LayoutAndBones>, ResourceError> {
     if table != 0 {
         return Ok(None);
     }
-    Ok(Some((read_layout(res, decl, stride)?, None)))
+    Ok(Some((layout?, None)))
+}
+
+/// The stride and layout of the vertex buffer at `vb`.
+fn read_vertex_layout(res: &Resource, vb: u64) -> Result<(usize, Layout), ResourceError> {
+    if legacy::is_legacy(res) {
+        return legacy::read_vertex_layout(res, vb);
+    }
+    let stride = res.u32(vb + 0x0C)? as usize;
+    Ok((stride, read_layout(res, res.u64(vb + 0x38)?, stride)?))
 }
 
 /// The geometry of `model` to copy for its shader, if it can be copied.
@@ -114,68 +123,82 @@ fn read_template_geometry(
     let table = res.u64(geometry + 0x68)?;
     let vertex_buffer = res.u64(geometry + 0x18)?;
     let index_buffer = res.u64(geometry + 0x38)?;
-    let stride = res.u32(vertex_buffer + 0x0C)? as usize;
-    let decl = res.u64(vertex_buffer + 0x38)?;
-    let found = if skinned {
-        skinned_layout(res, geometry, table, decl, stride)?
-    } else {
-        fixed_layout(res, table, decl, stride)?
+    let (stride, layout) = match read_vertex_layout(res, vertex_buffer) {
+        Ok((stride, layout)) => (stride, Ok(layout)),
+        Err(e) => (0, Err(e)),
     };
+    let found = if skinned { skinned_layout(res, geometry, table, layout)? } else { fixed_layout(table, layout)? };
     let Some((layout, bones)) = found else { return Ok(None) };
     Ok(Some(TemplateGeometry { geometry, vertex_buffer, index_buffer, model, stride, layout, bones }))
 }
 
-/// Adds the geometries of `model` whose shader has none yet to `fixed` or `skinned`.
+/// Adds the geometries of `model` to `out` whose shader has none yet with
+/// the same vertex layout and skinning.
 fn collect_model_geometries(
     res: &Resource,
     model: u64,
-    fixed: &mut Vec<(u16, TemplateGeometry)>,
-    skinned: &mut Vec<(u16, TemplateGeometry)>,
+    out: &mut Vec<(u16, TemplateGeometry)>,
 ) -> Result<(), ResourceError> {
     let header = read_model_header(res, model)?;
     for g in 0..header.count {
         let geometry = res.u64(header.geoms + g * 8)?;
         let shader = if header.mapping != 0 { res.u16(header.mapping + g * 2)? } else { 0 };
-        let out = if header.skinned { &mut *skinned } else { &mut *fixed };
-        if out.iter().any(|(s, _)| *s == shader) {
-            continue;
-        }
-        if let Some(found) = read_template_geometry(res, model, header.skinned, geometry)? {
+        let Some(found) = read_template_geometry(res, model, header.skinned, geometry)? else { continue };
+        let known =
+            |t: &TemplateGeometry| t.bones.is_some() == found.bones.is_some() && t.layout.slots == found.layout.slots;
+        if !out.iter().any(|(s, t)| *s == shader && known(t)) {
             out.push((shader, found));
         }
     }
     Ok(())
 }
 
-/// Adds the geometries of the models of the level of detail list at `list` to `fixed` or `skinned`.
+/// Adds the geometries of the models of the level of detail list at `list` to `out`.
 fn collect_lod_geometries(
     res: &Resource,
     list: u64,
-    fixed: &mut Vec<(u16, TemplateGeometry)>,
-    skinned: &mut Vec<(u16, TemplateGeometry)>,
+    out: &mut Vec<(u16, TemplateGeometry)>,
 ) -> Result<(), ResourceError> {
     let models = res.u64(list)?;
     for m in 0..res.u16(list + 8)? as u64 {
         let model = res.u64(models + m * 8)?;
         if model != 0 {
-            collect_model_geometries(res, model, fixed, skinned)?;
+            collect_model_geometries(res, model, out)?;
         }
     }
     Ok(())
 }
 
-/// The template's geometries, one per shader index (the first found).
-/// Fixed (unskinned) geometries when the template has any; otherwise the
-/// skinned ones (vehicles: the whole body is one skinned model, every vertex
-/// moving with one bone).
-pub(super) fn template_geometries(res: &Resource, root: u64) -> Result<Vec<(u16, TemplateGeometry)>, ResourceError> {
-    let mut fixed: Vec<(u16, TemplateGeometry)> = Vec::new();
-    let mut skinned: Vec<(u16, TemplateGeometry)> = Vec::new();
+/// Every geometry of the template new meshes can be copied from: per shader
+/// one of each vertex layout, fixed or skinned, in the order of the file.
+pub(super) fn all_geometries(res: &Resource, root: u64) -> Result<Vec<(u16, TemplateGeometry)>, ResourceError> {
+    let mut out = Vec::new();
     for lod in 0..4 {
         let list = res.u64(root + 0x50 + lod * 8)?;
         if list != 0 {
-            collect_lod_geometries(res, list, &mut fixed, &mut skinned)?;
+            collect_lod_geometries(res, list, &mut out)?;
         }
     }
-    Ok(if fixed.is_empty() { skinned } else { fixed })
+    Ok(out)
+}
+
+/// Whether meshes go to the skinned geometries unless they say otherwise:
+/// when there are no fixed ones (vehicles: the whole body is one skinned
+/// model, every vertex moving with one bone).
+pub(super) fn skinned_by_default(geometries: &[(u16, TemplateGeometry)]) -> bool {
+    geometries.iter().all(|(_, t)| t.bones.is_some())
+}
+
+/// The template's geometries meshes go to by default ([`skinned_by_default`]),
+/// one per shader index (the first found).
+pub(super) fn template_geometries(res: &Resource, root: u64) -> Result<Vec<(u16, TemplateGeometry)>, ResourceError> {
+    let all = all_geometries(res, root)?;
+    let skinned = skinned_by_default(&all);
+    let mut out: Vec<(u16, TemplateGeometry)> = Vec::new();
+    for (shader, t) in all {
+        if t.bones.is_some() == skinned && !out.iter().any(|(s, _)| *s == shader) {
+            out.push((shader, t));
+        }
+    }
+    Ok(out)
 }

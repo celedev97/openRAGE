@@ -32,6 +32,24 @@ fn half_floats_saturate_to_infinity_and_flush_tiny_values() {
     assert_eq!(f16_bits(-1e9), 0xFC00);
     assert_eq!(f16_bits(1e-9), 0);
     assert_eq!(f16_bits(-1e-9), 0x8000);
+    assert_eq!(f16_bits(f32::NAN), 0x7E00);
+}
+
+#[test]
+fn every_half_float_survives_a_float() {
+    for bits in (0..0x7C00u16).chain(0x8000..0xFC00) {
+        let v = crate::drawable::Encoding::Half2.decode(&bits.to_le_bytes())[0];
+        assert_eq!(f16_bits(v), bits, "{v}");
+        // Text keeps seven digits: the nearest half is still the same one.
+        assert_eq!(f16_bits(v * (1.0 + 2e-7)), bits, "{v}");
+        assert_eq!(f16_bits(v * (1.0 - 2e-7)), bits, "{v}");
+    }
+}
+
+#[test]
+fn signed_bytes_and_single_floats_are_written() {
+    assert_eq!(encoded(31, [1.0, -1.0, 0.0, -3.0], 4), [127, 129, 0, 129]);
+    assert_eq!(encoded(41, [1.0, 2.0, 0.0, 0.0], 4), 1.0f32.to_le_bytes());
 }
 
 fn encoded(format: u8, v: [f32; 4], len: usize) -> Vec<u8> {

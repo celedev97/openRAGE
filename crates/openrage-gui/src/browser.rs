@@ -532,7 +532,7 @@ fn list_gta4_file(
     }
     let dict = rage_formats::ytd::parse_gta4(&a.read_resource(i)?)
         .map_err(|e| RpfError::BadResource { path: vpath.clone(), reason: e.to_string() })?;
-    // GTA IV dictionaries can be changed (RDR2's: same-shape replacements).
+    // GTA IV dictionaries can be changed.
     Ok((texture_listing(vpath, dict, origin, false), None))
 }
 
@@ -646,8 +646,8 @@ fn texture_listing(
     Listing { vpath, origin, location: Location::Textures { dict: Arc::new(dict), read_only }, items }
 }
 
-/// The textures of a Red Dead Redemption 2 texture dictionary (textures can be
-/// replaced by ones of the same shape; particle dictionaries are read-only).
+/// The textures of a Red Dead Redemption 2 texture dictionary (particle
+/// dictionaries are read-only).
 fn list_rpf8_textures(vpath: String, rpf: Arc<rage_rpf::Rpf8>, i: usize, origin: Origin) -> Result<Listing, RpfError> {
     let entry = rpf.entries().and_then(|e| e.get(i)).ok_or_else(|| RpfError::NotFound(vpath.clone()))?;
     let res = rpf.read_resource(entry)?;
@@ -922,6 +922,17 @@ pub(crate) fn containers(
     out
 }
 
+/// The tree nodes below `parent`, `depth` deep (slow for an archive: it is opened; run it off the UI thread).
+pub(crate) fn read_children(
+    game_dir: &Path,
+    parent: &str,
+    depth: usize,
+    keys: Option<Arc<GtaVKeys>>,
+    overlay: bool,
+) -> Vec<TreeNode> {
+    child_nodes(game_dir, parent, depth, keys, overlay)
+}
+
 /// The nodes of the folders and archives in `parent`, `depth` deep. A folder shows the arrow only if it holds a
 /// folder or an archive itself; an archive always does (looking inside would mean opening it).
 fn child_nodes(
@@ -946,21 +957,42 @@ impl Tree {
         Self { nodes: child_nodes(game_dir, "", 0, keys, overlay) }
     }
 
+    /// Expands or collapses node `idx` on this thread (the window reads the children in the background instead).
+    #[cfg(test)]
     pub fn toggle(&mut self, idx: usize, game_dir: &Path, keys: Option<Arc<GtaVKeys>>, overlay: bool) {
         if self.nodes[idx].expanded { self.collapse(idx) } else { self.expand(idx, game_dir, keys, overlay) }
     }
 
     fn expand(&mut self, idx: usize, game_dir: &Path, keys: Option<Arc<GtaVKeys>>, overlay: bool) {
-        let node = &self.nodes[idx];
-        if node.expanded || !node.expandable {
-            return;
-        }
-        let (depth, vpath) = (node.depth + 1, node.vpath.clone());
+        let Some((vpath, depth)) = self.to_expand(idx) else { return };
         let children = child_nodes(game_dir, &vpath, depth, keys, overlay);
+        self.insert_children(&vpath, children);
+    }
+
+    /// The place node `idx` stands for and the depth of its children, if it is collapsed and can be expanded.
+    pub fn to_expand(&self, idx: usize) -> Option<(String, usize)> {
+        let node = self.nodes.get(idx)?;
+        (!node.expanded && node.expandable).then(|| (node.vpath.clone(), node.depth + 1))
+    }
+
+    /// Expands the node for `vpath` with `children` (read by [`read_children`], maybe off the UI thread); false
+    /// when that node is gone or expanded meanwhile.
+    pub fn insert_children(&mut self, vpath: &str, children: Vec<TreeNode>) -> bool {
+        let Some(idx) = self.nodes.iter().position(|n| n.vpath == vpath && !n.expanded) else { return false };
         let node = &mut self.nodes[idx];
         node.expandable = !children.is_empty();
         node.expanded = !children.is_empty();
         self.nodes.splice(idx + 1..idx + 1, children);
+        true
+    }
+
+    /// Collapses node `idx`, if it is expanded; true when it was.
+    pub fn collapse_if_expanded(&mut self, idx: usize) -> bool {
+        let expanded = self.nodes.get(idx).is_some_and(|n| n.expanded);
+        if expanded {
+            self.collapse(idx);
+        }
+        expanded
     }
 
     fn collapse(&mut self, idx: usize) {

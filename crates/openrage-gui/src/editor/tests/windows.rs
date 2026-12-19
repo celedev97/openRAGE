@@ -188,8 +188,8 @@ fn the_status_line_of_converted_documents_names_their_origin() {
     );
     assert_eq!(status_of(Document::script("a.ysc".into(), "x\n".into())), "1 lines · script disassembly");
     assert_eq!(
-        status_of(Document::rdr2_text_table("a.yldb".into(), "x\ny\nz".into())),
-        "3 lines · RDR2 text table, read-only"
+        status_of(Document::rdr2_metadata("b.ymap".into(), "<a/>\n<b/>".into(), "PSO", Vec::new())),
+        "2 lines · XML of a PSO file, saved back in its own format"
     );
 }
 

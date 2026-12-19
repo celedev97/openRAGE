@@ -100,6 +100,7 @@ fn per_vertex_lists_must_have_one_entry_per_vertex() {
     assert_eq!(mesh_error(|m| m.colors = vec![[1.0; 4]; 5]), wrong);
     assert_eq!(mesh_error(|m| m.bones = vec![0; 2]), wrong);
     assert_eq!(mesh_error(|m| m.blend = vec![Blend::default(); 1]), wrong);
+    assert_eq!(mesh_error(|m| m.components = vec![(8, vec![[0.0; 4]; 3])]), wrong);
 }
 
 #[test]
@@ -110,14 +111,11 @@ fn positions_must_be_numbers() {
 }
 
 #[test]
-fn the_template_must_be_an_enhanced_drawable() {
+fn the_template_must_be_a_gta_v_drawable() {
     let mut t = template(1);
     t.version = 13;
     let msg = message(replace_meshes(&t, &[quad(0)]));
-    assert!(
-        msg.starts_with("the template is version 13; only GTA V Enhanced drawables and fragments (versions "),
-        "{msg}"
-    );
+    assert!(msg.starts_with("the template is version 13; only GTA V drawables and fragments "), "{msg}");
     assert!(usable_shaders(&t).is_err());
     assert!(shader_infos(&t).is_err());
     assert!(skinned_bones(&t).is_err());
@@ -131,7 +129,7 @@ fn nothing_to_write_and_places_given_twice_are_refused() {
     assert_eq!(message(replace_parts(&t, &[], None)), "nothing to write");
     let m: &[NewMesh] = &[quad(0)];
     let lods: &[&[NewMesh]] = &[m];
-    let part = Part { place: Place::Main, lods, materials: None };
+    let part = Part { place: Place::Main, lods, materials: None, distances: None };
     assert_eq!(message(replace_parts(&t, &[part, part], None)), "Main is given twice");
 }
 
@@ -140,7 +138,7 @@ fn places_the_template_lacks_are_named() {
     let t = template(1);
     let m: &[NewMesh] = &[quad(0)];
     let lods: &[&[NewMesh]] = &[m];
-    let part = |place| Part { place, lods, materials: None };
+    let part = |place| Part { place, lods, materials: None, distances: None };
     assert_eq!(message(replace_parts(&t, &[part(Place::Child(0))], None)), "the fragment has no child model 0");
     assert_eq!(message(replace_parts(&t, &[part(Place::Entry(1))], None)), "not a drawable dictionary");
     assert_eq!(message(replace_parts(&t, &[part(Place::Entry(0))], None)), "not a drawable dictionary");

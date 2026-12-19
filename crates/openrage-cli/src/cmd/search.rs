@@ -189,7 +189,9 @@ pub(crate) fn cmd_find(game_dir: &Path, within: &str, pattern: &str, keys: Optio
             let top = if dir.is_empty() { prefix } else { prefix[..prefix.len() - dir.len()].trim_end_matches('/') };
             return find_rpf9(&[(top.to_owned(), rpf, dir)], &needle);
         }
-        Node::Dir(dir) if openrage_app::detect::is_gta6_dir(game_dir) => {
+        Node::Dir(dir)
+            if openrage_app::detect::game_of(game_dir, &["gta6"]) == Some(openrage_app::batch::Game::Gta6) =>
+        {
             let mut found = Vec::new();
             collect_rpfs(&dir, &mut found);
             let mut starts = Vec::new();

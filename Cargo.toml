@@ -1,9 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# A patched copy of a dependency, not part of OpenRAGE (see [patch.crates-io]).
+exclude = ["vendor/muda"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/Two-Play/openrage"
@@ -13,14 +15,14 @@ authors = ["OpenRAGE contributors"]
 rust-version = "1.99"
 
 [workspace.dependencies]
-rage-core = { path = "crates/rage-core", version = "0.8.0" }
-rage-crypto = { path = "crates/rage-crypto", version = "0.8.0" }
-rage-tfit2 = { path = "crates/rage-tfit2", version = "0.8.0" }
-rage-rpf = { path = "crates/rage-rpf", version = "0.8.0", features = ["rdr2"] }
-rage-index = { path = "crates/rage-index", version = "0.8.0" }
-rage-mods = { path = "crates/rage-mods", version = "0.8.0" }
-rage-resource = { path = "crates/rage-resource", version = "0.8.0" }
-rage-formats = { path = "crates/rage-formats", version = "0.8.0" }
+rage-core = { path = "crates/rage-core", version = "0.9.0" }
+rage-crypto = { path = "crates/rage-crypto", version = "0.9.0" }
+rage-tfit2 = { path = "crates/rage-tfit2", version = "0.9.0" }
+rage-rpf = { path = "crates/rage-rpf", version = "0.9.0", features = ["rdr2"] }
+rage-index = { path = "crates/rage-index", version = "0.9.0" }
+rage-mods = { path = "crates/rage-mods", version = "0.9.0" }
+rage-resource = { path = "crates/rage-resource", version = "0.9.0" }
+rage-formats = { path = "crates/rage-formats", version = "0.9.0" }
 
 aes = "0.8"
 anyhow = "1"
@@ -42,6 +44,12 @@ trash = { version = "5", default-features = false, features = ["freedesktop", "c
 # The UI crate needs its base features; the explorer adds its backends and renderers.
 slint = { version = "1.18", default-features = false, features = ["std", "compat-1-2"] }
 
+# muda (the native menu bar of Slint on Windows and macOS) with the fix for issue #312:
+# letter shortcuts such as Ctrl+O no longer crash it under a Russian keyboard layout.
+# See vendor/muda/README.openrage.md; drop this once a fixed muda is used by Slint.
+[patch.crates-io]
+muda = { path = "vendor/muda" }
+
 [profile.release]
 lto = "thin"
 
@@ -51,6 +59,18 @@ lto = "thin"
 [profile.dev.package."*"]
 opt-level = 3
 overflow-checks = false
+
+# The code Slint generates for the windows: nobody steps through it, and with
+# debug info compiling it takes 12.5 GB of memory instead of 9.
+[profile.dev.package.openrage-ui]
+debug = false
+
+# `cargo live` (.cargo/config.toml): for trying out changes. Some optimization,
+# so games open at a usable speed, and only what changed is compiled again.
+[profile.live]
+inherits = "dev"
+opt-level = 1
+debug = "line-tables-only"
 
 # The plugin runtime (wasmtime and its Cranelift compiler) is large; compiled
 # for size it costs far less download, and plugins are small and run rarely.

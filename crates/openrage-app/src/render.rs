@@ -4,7 +4,7 @@
 //! with alpha cut-out, and simple headlight shading. Fast enough for
 //! interactive previews of game models (tens of thousands of triangles).
 
-use rage_formats::drawable::param;
+use rage_formats::drawable::{MaskDecal, param};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
@@ -104,6 +104,8 @@ pub struct Materials {
     images: Vec<Arc<Image>>,
     /// Indices into `images` per drawable and shader.
     per_shader: Vec<Vec<Slots>>,
+    /// Indices into `images` by lower-case texture name (and `#opaque`).
+    by_name: HashMap<String, Option<usize>>,
 }
 
 /// A shader's textures: indices into [`Materials::images`].
@@ -140,66 +142,89 @@ fn terrain_atlas_of(model: &LoadedModel, d: &rage_formats::drawable::Drawable, n
     Some(Image::decoded(side, side, atlas.data))
 }
 
+/// Decodes the pictures of a model's shaders, each name once.
+struct Decoder<'a> {
+    model: &'a LoadedModel,
+    images: Vec<Arc<Image>>,
+    by_name: HashMap<String, Option<usize>>,
+}
+
+impl Decoder<'_> {
+    /// The picture called `name` as an index into `images`; `opaque`: the
+    /// shader's alpha channel holds other data (skin shaders).
+    fn decode(&mut self, d: &rage_formats::drawable::Drawable, name: Option<&str>, opaque: bool) -> Option<usize> {
+        let name = name?;
+        let key = format!("{}{}", name.to_ascii_lowercase(), if opaque { "#opaque" } else { "" });
+        if let Some(known) = self.by_name.get(&key) {
+            return *known;
+        }
+        let image = self.picture(d, name, opaque);
+        let index = image.map(|image| {
+            self.images.push(image);
+            self.images.len() - 1
+        });
+        self.by_name.insert(key, index);
+        index
+    }
+
+    fn picture(&self, d: &rage_formats::drawable::Drawable, name: &str, opaque: bool) -> Option<Arc<Image>> {
+        let model = self.model;
+        let Some(t) = model.texture(d, name) else {
+            return terrain_atlas_of(model, d, name).map(Arc::new);
+        };
+        if let Some(shared) = model.shared_texture(name).filter(|s| !opaque && std::ptr::eq(&***s, t)) {
+            return Some(Image::shared(shared));
+        }
+        let mut rgba = t.to_rgba()?;
+        if opaque {
+            rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        }
+        Some(Arc::new(Image::decoded(t.width.max(1) as usize, t.height.max(1) as usize, rgba)))
+    }
+
+    /// The pictures of one shader.
+    fn slots(&mut self, d: &rage_formats::drawable::Drawable, s: &rage_formats::drawable::Shader) -> Slots {
+        if let Some(atlas) = s.terrain() {
+            let detail = self.decode(d, Some(atlas), false);
+            let base = self.decode(d, s.base_texture(), true);
+            let mask = self.decode(d, s.terrain_mask(), false);
+            let tinted = s.terrain_tint().is_some() && base.is_some() && mask.is_some();
+            // As the game has it, so all pieces of a cell share the one picture.
+            let far = self.decode(d, s.terrain_far(), false).filter(|_| !tinted);
+            let terrain = detail.is_some();
+            return Slots { base, detail, terrain, mask, tinted, far, ..Slots::default() };
+        }
+        let opaque = rage_formats::shaders::alpha_is_not_opacity(s.name_hash);
+        Slots {
+            base: self.decode(d, s.base_texture(), opaque),
+            overlay: self.decode(d, s.overlay_texture(), false),
+            detail: self.decode(d, s.ground_texture(), false),
+            normal: self.decode(d, s.sampler(param::BUMP_TEX), false),
+            specular: self.decode(d, s.sampler(param::SPECULAR_TEX), false),
+            ..Slots::default()
+        }
+    }
+}
+
 impl Materials {
     /// Decodes the textures of every shader of every drawable.
     pub fn new(model: &LoadedModel) -> Self {
-        let mut by_name: HashMap<String, Option<usize>> = HashMap::new();
-        let mut images: Vec<Arc<Image>> = Vec::new();
-        // `opaque`: the shader's alpha channel holds other data (skin shaders).
-        let mut decode = |d: &rage_formats::drawable::Drawable, name: Option<&str>, opaque: bool| {
-            let name = name?;
-            let key = format!("{}{}", name.to_ascii_lowercase(), if opaque { "#opaque" } else { "" });
-            *by_name.entry(key).or_insert_with(|| {
-                let Some(t) = model.texture(d, name) else {
-                    images.push(Arc::new(terrain_atlas_of(model, d, name)?));
-                    return Some(images.len() - 1);
-                };
-                if let Some(shared) = model.shared_texture(name).filter(|s| !opaque && std::ptr::eq(&***s, t)) {
-                    images.push(Image::shared(shared));
-                    return Some(images.len() - 1);
-                }
-                let mut rgba = t.to_rgba()?;
-                if opaque {
-                    rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-                }
-                images.push(Arc::new(Image::decoded(t.width.max(1) as usize, t.height.max(1) as usize, rgba)));
-                Some(images.len() - 1)
-            })
-        };
-        let per_shader = model
-            .drawables
-            .iter()
-            .map(|(_, d)| {
-                d.shaders
-                    .iter()
-                    .map(|s| {
-                        let opaque = rage_formats::shaders::alpha_is_not_opacity(s.name_hash);
-                        if let Some(atlas) = s.terrain() {
-                            let detail = decode(d, Some(atlas), false);
-                            let base = decode(d, s.base_texture(), true);
-                            let mask = decode(d, s.terrain_mask(), false);
-                            let tinted = s.terrain_tint().is_some() && base.is_some() && mask.is_some();
-                            // As the game has it, so all pieces of a cell share the one picture.
-                            let far = decode(d, s.terrain_far(), false).filter(|_| !tinted);
-                            let terrain = detail.is_some();
-                            return Slots { base, detail, terrain, mask, tinted, far, ..Slots::default() };
-                        }
-                        Slots {
-                            base: decode(d, s.base_texture(), opaque),
-                            overlay: decode(d, s.overlay_texture(), false),
-                            detail: decode(d, s.ground_texture(), false),
-                            normal: decode(d, s.sampler(param::BUMP_TEX), false),
-                            specular: decode(d, s.sampler(param::SPECULAR_TEX), false),
-                            terrain: false,
-                            mask: None,
-                            tinted: false,
-                            far: None,
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        Self { images, per_shader }
+        Self::build(model, Vec::new(), HashMap::new())
+    }
+
+    /// The textures of `model`, which differs from the model these were made
+    /// for only in the textures its shaders name (another livery): pictures
+    /// of the same name are taken over, only new ones are decoded.
+    pub fn retextured(&self, model: &LoadedModel) -> Self {
+        Self::build(model, self.images.clone(), self.by_name.clone())
+    }
+
+    fn build(model: &LoadedModel, images: Vec<Arc<Image>>, by_name: HashMap<String, Option<usize>>) -> Self {
+        let mut decoder = Decoder { model, images, by_name };
+        let per_shader =
+            model.drawables.iter().map(|(_, d)| d.shaders.iter().map(|s| decoder.slots(d, s)).collect()).collect();
+        let Decoder { images, by_name, .. } = decoder;
+        Self { images, per_shader, by_name }
     }
 
     fn slot(&self, drawable: usize, shader: u16) -> Slots {
@@ -475,12 +500,17 @@ impl Deform<'_> {
     }
 }
 
+/// What the game takes for the vertex colours a mesh does not have: black, not faded.
+const NO_COLOUR: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
 /// One mesh ready to be rasterised: its vertices in the scene and how to colour it.
 struct MeshShade<'a> {
     mesh: &'a rage_formats::drawable::Mesh,
     tint: [f32; 4],
     img: Option<Sampler<'a>>,
     overlay: Option<Sampler<'a>>,
+    /// Dirt: how much of each channel of `img` is its opacity.
+    dirt: Option<[f32; 3]>,
     has_uv: bool,
     has_n: bool,
     positions: Vec<[f32; 3]>,
@@ -515,10 +545,20 @@ impl MeshShade<'_> {
         if let (Some(img), true) = (self.img, self.has_uv) {
             let (u, v) = lerp_uv(&self.mesh.uvs, idx, q);
             let t = img.0.sample(img.1, u, v);
-            if t[3] < 77 {
+            let colour = [t[0] as f32 / 255.0, t[1] as f32 / 255.0, t[2] as f32 / 255.0];
+            if let Some(mask) = self.dirt {
+                let of = |i: usize| self.mesh.colors.get(i).copied().unwrap_or(NO_COLOUR);
+                let [a, b, c] = idx.map(of);
+                let [r, g, b, a] = std::array::from_fn(|k| q[0] * a[k] + q[1] * b[k] + q[2] * c[k]);
+                if MaskDecal::dirt_opacity(mask, colour) * a < 77.0 / 255.0 {
+                    return None;
+                }
+                base = [r, g, b, 1.0];
+            } else if t[3] < 77 {
                 return None; // alpha cut-out
+            } else {
+                base = [colour[0], colour[1], colour[2], 1.0];
             }
-            base = [t[0] as f32 / 255.0, t[1] as f32 / 255.0, t[2] as f32 / 255.0, 1.0];
         }
         for (b, t) in base.iter_mut().zip(self.tint).take(3) {
             *b *= t;
@@ -641,6 +681,15 @@ fn mesh_shade<'a>(
 ) -> Option<MeshShade<'a>> {
     let SceneItem { model, look, materials, transform: placement, skin } = *item;
     let tint = model.tint(look, part.drawable, mesh.shader)?;
+    let img = materials.image(part.drawable, mesh.shader);
+    let decal = model.drawables[part.drawable].1.shaders.get(usize::from(mesh.shader)).and_then(|s| s.decal);
+    let dirt = match decal {
+        // Models are looked at from up close here. Dirt without its picture has no shape.
+        Some(MaskDecal::FarShadow) => return None,
+        Some(MaskDecal::Dirt(_)) if img.is_none() || mesh.uvs.len() != mesh.positions.len() => return None,
+        Some(MaskDecal::Dirt(mask)) => Some(mask),
+        _ => None,
+    };
     let overlay =
         materials.overlay_image(part.drawable, mesh.shader).filter(|_| mesh.uvs1.len() == mesh.positions.len());
     let deform = Deform { part, mesh, placement: &placement, skin };
@@ -651,8 +700,9 @@ fn mesh_shade<'a>(
     Some(MeshShade {
         mesh,
         tint,
-        img: materials.image(part.drawable, mesh.shader),
+        img,
         overlay,
+        dirt,
         has_uv: mesh.uvs.len() == mesh.positions.len(),
         has_n: mesh.normals.len() == mesh.positions.len(),
         positions,

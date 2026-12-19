@@ -392,6 +392,22 @@ pub fn is_unseen(hash: u32) -> bool {
     hash == 0xe5d7_af85
 }
 
+/// GTA V's shaders that only change how the surface they lie on takes the
+/// light: `decal_normal_only` bends its normals (rivets, seams, cracks),
+/// `mirror_decal` lays a reflection over it (polished floors, puddles).
+/// Nothing of them shows where neither is drawn. Their `DiffuseSampler` is
+/// needed only for its alpha and mostly holds a normal map, or any other picture.
+pub fn only_changes_light(hash: u32) -> bool {
+    static NAMES: OnceLock<[u32; 2]> = OnceLock::new();
+    NAMES.get_or_init(|| ["decal_normal_only", "mirror_decal"].map(joaat)).contains(&hash)
+}
+
+/// `glass_displacement`: glass that shifts what is seen through it.
+pub(crate) fn is_displacement(hash: u32) -> bool {
+    static DISPLACEMENT: OnceLock<u32> = OnceLock::new();
+    *DISPLACEMENT.get_or_init(|| joaat("glass_displacement")) == hash
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -404,6 +420,20 @@ mod tests {
         assert!(is_vehicle_glass(joaat("vehicle_vehglass")) && is_vehicle_glass(joaat("vehicle_vehglass_inner")));
         assert!(!is_vehicle_glass(joaat("vehicle_paint1")));
         assert!(is_wetness(0xec8e_6107) && is_decal(0xec8e_6107) && !is_wetness(0xe0b4_c573));
+    }
+
+    #[test]
+    fn shaders_that_only_change_the_light_are_known() {
+        for name in ["decal_normal_only", "mirror_decal"] {
+            assert!(only_changes_light(joaat(name)), "{name}");
+        }
+        // A frosted pane is there itself, only its picture is no colour.
+        assert!(is_displacement(joaat("glass_displacement")));
+        let others = ["decal", "normal_decal", "decal_dirt", "mirror_default", "glass", "emissive", "terrain_cb_4lyr"];
+        for name in others.into_iter().chain(["glass_displacement"]) {
+            assert!(!only_changes_light(joaat(name)), "{name}");
+        }
+        assert!(others.iter().all(|n| !is_displacement(joaat(n))));
     }
 
     #[test]

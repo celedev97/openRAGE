@@ -33,8 +33,8 @@ fn no_progress(_: usize, _: usize) {}
 #[test]
 fn only_the_folder_with_the_executable_is_a_game_folder() {
     let g = game("detect");
-    assert!(gta4::is_gta4_dir(g.path()));
-    assert!(!gta4::is_gta4_dir(&g.join("pc")));
+    assert_eq!(gta4::game_folder(&g.join("GTAIV.exe")).as_deref(), Some(g.path()));
+    assert_eq!(gta4::game_folder(&g.join("pc/models")).as_deref(), Some(g.path()));
     let archive = g.join("pc/models/cdimages/vehicles.img");
     assert_eq!(gta4::game_folder(&archive).as_deref(), Some(g.path()));
     assert_eq!(gta4::game_folder(g.path()), None, "the folder itself is not inside one");
@@ -172,14 +172,14 @@ fn an_entry_with_an_unsafe_name_is_not_extracted() {
 }
 
 #[test]
-fn vehicle_colours_come_from_the_episode_or_the_base_game() {
+fn an_episodes_vehicle_colours_are_numbered_after_the_base_games() {
     let g = game("colours");
     assert_eq!(gta4::car_colours(g.path(), ""), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
-    assert_eq!(gta4::car_colours(g.path(), "TLAD/"), [[0.0, 0.0, 1.0]]);
+    assert_eq!(gta4::car_colours(g.path(), "TLAD/"), [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
     assert_eq!(
         gta4::car_colours(g.path(), "TBoGT/"),
         [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
-        "falls back to the base game"
+        "without colours of its own: the base game's"
     );
     assert!(gta4::car_colours(&g.join("pc"), "").is_empty());
 }

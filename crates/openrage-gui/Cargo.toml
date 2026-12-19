@@ -9,6 +9,10 @@ license.workspace = true
 name = "openrage-gui"
 path = "src/main.rs"
 
+[features]
+# Reads the windows from crates/openrage-ui/ui when the program starts (see there).
+live-ui = ["openrage-ui/live"]
+
 [dependencies]
 openrage-app = { path = "../openrage-app" }
 openrage-plugins = { path = "../openrage-plugins" }

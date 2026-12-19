@@ -94,7 +94,8 @@ fn bones_map_by_tag_then_name_and_without_skeletons_stay_put() {
     assert_eq!(map(2), Some(0));
     assert_eq!(map(3), Some(3), "no such tag: the name decides");
     assert_eq!(map(4), None, "past the files' skeleton");
-    assert_eq!(map_bone(None, Some(&tpl), 12), Some(12));
+    assert_eq!(map_bone(None, Some(&tpl), 4), Some(4));
+    assert_eq!(map_bone(None, Some(&tpl), 12), None, "past the game file's skeleton");
     assert_eq!(map_bone(Some(&file), None, 12), Some(12));
 }
 
@@ -227,4 +228,19 @@ fn meshes_are_the_same_when_every_level_model_and_geometry_is() {
     let mut e = a.clone();
     e.lods[0].models[0].geometries[0].shader = 4;
     assert!(!same_meshes(&a, &e));
+    let mut f = a.clone();
+    f.lods[1].distance = 20.0;
+    assert!(same_meshes(&a, &f) && !same_levels(&a, &f), "distances count as a change of the levels");
+}
+
+#[test]
+fn drawables_of_a_dictionary_go_by_their_names() {
+    let named = |n: &str| OfDrawable { name: n.into(), ..OfDrawable::default() };
+    let game = [named("uppr_000_u"), named("0x1234ABCD"), named("lowr_000_u")];
+    let places = |files: &[OfDrawable]| dictionary::match_drawables(&game, files);
+    assert_eq!(places(&[named("LOWR_000_U"), named("uppr_000_u")]).unwrap(), [2, 0]);
+    let err = places(&[named("feet_000_u")]).unwrap_err().to_string();
+    assert!(err.starts_with("feet_000_u is not a drawable of the game file"), "{err}");
+    assert!(places(&[named("uppr_000_u"), named("uppr_000_u")]).unwrap_err().to_string().contains("twice"));
+    assert!(places(&[]).is_err());
 }

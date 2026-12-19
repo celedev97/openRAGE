@@ -115,7 +115,10 @@ fn text_writes_the_oxt_form_to_a_file() {
 fn text_of_a_file_that_is_no_text_table_fails() {
     let s = Sandbox::with_game();
     let out = s.run(&["text", "common.rpf/data/hello.txt"]).failure();
-    assert_eq!(out.stderr, "error: not a text table (.gxt2, .nametable, .gxt) or placement file (.wpl)\n");
+    assert_eq!(
+        out.stderr,
+        "error: not a text table (.gxt2, .nametable, .gxt, .yldb), placement file (.wpl), GTA IV animations (.wad), effects (.wpfl), path nodes (.nod) or navigation meshes (.wnv)\n"
+    );
 }
 
 #[test]

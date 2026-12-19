@@ -4,11 +4,19 @@ use crate::*;
 use rage_rpf::{Gta4Archive, Gta4EntryId};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
+mod animations;
+mod collisions;
 mod cutscene;
+mod models;
+mod sounds;
 mod text;
 mod textures;
 
+pub(crate) use animations::*;
+pub(crate) use collisions::*;
 pub(crate) use cutscene::*;
+pub(crate) use models::*;
+pub(crate) use sounds::*;
 pub(crate) use text::*;
 pub(crate) use textures::*;
 
@@ -390,45 +398,48 @@ pub(crate) fn cmd_verify_gta4_models(game_dir: &Path, within: &str) -> Result<()
     fail_on_errors(&errors)
 }
 
-/// Rebuilds the table of every GTA IV package (`.rpf`) in memory and compares
-/// it with the stored one: the editor writes tables exactly like the game's.
+/// Compares a table as the editor writes it with the stored one; the entries that differ.
+fn check_table(path: &Path, key: Option<&rage_crypto::Gta4Key>) -> Result<Vec<String>, rage_rpf::RpfError> {
+    if Gta4Archive::open_default(path)?.format() == rage_rpf::Gta4Format::Img3 {
+        return rage_rpf::gta4_editor::check_table(path, key).map(|(_, differ)| differ);
+    }
+    let (stored, rebuilt) = rage_rpf::gta4_rpf_editor::rebuild_toc(path, key)?;
+    Ok(if stored == rebuilt { Vec::new() } else { vec!["the whole table".into()] })
+}
+
+/// Writes the table of every GTA IV package (`.rpf`) and the entries of every
+/// image (`.img`) anew in memory and compares them with the stored ones: the
+/// editors write tables exactly like the game's.
 pub(crate) fn cmd_verify_gta4_tables(game_dir: &Path, within: &str) -> Result<()> {
     let root = game_dir.join(within.trim_start_matches('/'));
     let mut found = Vec::new();
     if root.is_file() {
         found.push(root);
     } else {
-        collect_archives(&root, &["rpf"], &mut found);
+        collect_archives(&root, &["rpf", "img"], &mut found);
     }
     let key = rage_rpf::gta4::default_key();
     let started = Instant::now();
-    let results: Vec<(String, Result<bool, String>)> = found
+    let results: Vec<(String, Result<Vec<String>, String>)> = found
         .par_iter()
         .filter(|p| rage_rpf::Gta4Archive::file_is_gta4(p))
         .map(|p| {
             let rel = p.strip_prefix(game_dir).unwrap_or(p).to_string_lossy().replace('\\', "/");
-            let r = rage_rpf::gta4_rpf_editor::rebuild_toc(p, key.as_deref())
-                .map(|(stored, rebuilt)| stored == rebuilt)
-                .map_err(|e| e.to_string());
-            (rel, r)
+            (rel, check_table(p, key.as_deref()).map_err(|e| e.to_string()))
         })
         .collect();
     let mut failed = 0;
     for (rel, r) in &results {
-        match r {
-            Ok(true) => {}
-            Ok(false) => {
-                failed += 1;
-                outln!("FAIL {rel}: rebuilt table differs");
-            }
-            Err(e) => {
-                failed += 1;
-                outln!("FAIL {rel}: {e}");
-            }
-        }
+        let problem = match r {
+            Ok(differ) if differ.is_empty() => continue,
+            Ok(differ) => format!("the table written differs at {} (of {})", differ[0], differ.len()),
+            Err(e) => e.clone(),
+        };
+        failed += 1;
+        outln!("FAIL {rel}: {problem}");
     }
     outln!(
-        "{} packages, {} tables rebuilt byte for byte, {failed} errors ({:.1}s)",
+        "{} archives, {} tables written as the game has them, {failed} errors ({:.1}s)",
         results.len(),
         results.len() - failed,
         started.elapsed().as_secs_f32()

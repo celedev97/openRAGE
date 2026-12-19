@@ -1,0 +1,7 @@
+# Which game a folder holds is asked once, through `Game::detect` or
+# `openrage_app::detect::game_of`, and answered by matching on the `Game`.
+# A check of one game's program (`programs(dir).contains(..)`) next to the
+# others is how a new game or edition gets forgotten somewhere.
+disallowed-methods = [
+    { path = "rage_core::game::Game::programs", reason = "ask `Game::detect` or `detect::game_of` and match on the game; only the detector reads the programs" },
+]

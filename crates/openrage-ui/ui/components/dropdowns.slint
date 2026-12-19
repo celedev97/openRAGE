@@ -1,0 +1,243 @@
+// Dropdown: one choice of a list, in the look of the other library fields.
+// Part of the component library (see README.md). All user-visible strings go through @tr().
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+
+// The small colour squares in front of a choice.
+component Swatches inherits HorizontalLayout {
+    in property <[color]> colours;
+    horizontal-stretch: 0;
+    spacing: 2px;
+    for c in root.colours: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 3px;
+            border-width: 1px;
+            border-color: Theme.border;
+            background: c;
+        }
+    }
+}
+
+// The standard ComboBox's properties and keys, so it replaces it one for one: a click, Space or
+// Return opens the list, Up / Down and the mouse wheel change the choice while it has the focus,
+// Return or Escape close the list. A list of texts is given as `model`; choices with colour
+// squares give `count`, `text-of` and `swatches-of` instead.
+export component Dropdown inherits Rectangle {
+    in property <[string]> model;
+    in property <int> count: root.model.length;
+    in-out property <int> current-index;
+    in property <bool> enabled: true;
+    // What a screen reader calls it.
+    in property <string> label;
+    // A line above the choices in the open list.
+    in property <string> heading;
+    // The chosen one changed (the index).
+    callback selected(int);
+    pure callback text-of(int) -> string;
+    text-of(i) => { return i >= 0 && i < root.model.length ? root.model[i] : ""; }
+    pure callback swatches-of(int) -> [color];
+    // What the closed field shows.
+    in property <string> text: root.text-of(root.current-index);
+    property <bool> open;
+    property <length> row-height: Theme.control-height;
+    property <int> shown-rows: min(8, root.count);
+
+    min-width: 80px;
+    horizontal-stretch: 1;
+    min-height: Theme.control-height;
+    preferred-height: Theme.control-height;
+    max-height: Theme.control-height;
+    border-radius: Theme.radius;
+    background: !root.enabled ? Theme.pill : ta.pressed || ta.has-hover || root.open ? Theme.pill-hover : Theme.pill;
+    animate background { duration: Theme.motion-fast; }
+    forward-focus: fs;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.text;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-expand => { root.show-list(); }
+
+    function choose(index: int) {
+        if (root.enabled && index >= 0 && index < root.count && index != root.current-index) {
+            root.current-index = index;
+            root.selected(index);
+        }
+    }
+    function show-list() {
+        if (root.enabled && root.count > 0) {
+            popup.show();
+        }
+    }
+    // Up / Down, the same in the field and in its open list.
+    function arrow(event: KeyEvent) -> bool {
+        if (event.text == Key.UpArrow) {
+            root.choose(max(0, root.current-index - 1));
+            return true;
+        }
+        if (event.text == Key.DownArrow) {
+            root.choose(min(root.count - 1, root.current-index + 1));
+            return true;
+        }
+        return false;
+    }
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (root.arrow(event)) {
+                return accept;
+            }
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.show-list();
+                return accept;
+            }
+            reject
+        }
+    }
+    // Focus ring, as around a Button.
+    if fs.has-focus && !root.open: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: Theme.radius + 3px;
+        border-width: 2px;
+        border-color: Theme.accent.with-alpha(0.55);
+    }
+    HorizontalLayout {
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-m;
+        spacing: Theme.space-s;
+        if root.swatches-of(root.current-index).length > 0: Swatches {
+            colours: root.swatches-of(root.current-index);
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.text;
+            vertical-alignment: center;
+            overflow: elide;
+            color: root.enabled ? Theme.text : Theme.text-faint;
+            accessible-role: none;
+        }
+        // Chevron, drawn: the arrows of some interface fonts are missing.
+        VerticalLayout {
+            alignment: center;
+            Path {
+                width: 10px;
+                height: 10px;
+                viewbox-width: 10;
+                viewbox-height: 10;
+                stroke: root.enabled ? Theme.text-muted : Theme.text-faint;
+                stroke-width: 1.5px;
+                fill: transparent;
+                commands: "M 1 3 L 5 7 L 9 3";
+            }
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => {
+            fs.focus();
+            root.show-list();
+        }
+        scroll-event(e) => {
+            if (fs.has-focus && e.delta-y != 0) {
+                root.choose(e.delta-y < 0 ? min(root.count - 1, root.current-index + 1) : max(0, root.current-index - 1));
+                return accept;
+            }
+            reject
+        }
+    }
+
+    popup := PopupWindow {
+        x: 0px;
+        y: root.height + Theme.space-xs;
+        width: root.width;
+        close-policy: close-on-click-outside;
+        forward-focus: list-fs;
+        list-fs := FocusScope {
+            focus-changed-event => { root.open = self.has-focus; }
+            key-pressed(event) => {
+                if (root.arrow(event)) {
+                    list.reveal();
+                    return accept;
+                }
+                if (event.text == Key.Return || event.text == Key.Space || event.text == Key.Escape) {
+                    popup.close();
+                    return accept;
+                }
+                reject
+            }
+            Rectangle {
+                background: Theme.popup;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.border;
+                drop-shadow-blur: 16px;
+                drop-shadow-color: Theme.shadow;
+                VerticalLayout {
+                    padding: Theme.space-xs;
+                    spacing: Theme.space-xs;
+                    if root.heading != "": Text {
+                        x: Theme.space-s;
+                        width: parent.width - 2 * Theme.space-s;
+                        text: root.heading;
+                        wrap: word-wrap;
+                        font-weight: 600;
+                        color: Theme.text;
+                    }
+                    list := ListView {
+                        height: root.shown-rows * root.row-height;
+                        // Scrolls so that the chosen row is in view.
+                        function reveal() {
+                            self.content-y = clamp(self.content-y,
+                                -root.current-index * root.row-height,
+                                (root.shown-rows - 1 - root.current-index) * root.row-height);
+                        }
+                        init => { self.content-y = -max(0, root.current-index - root.shown-rows + 1) * root.row-height; }
+                        for i in root.count: Rectangle {
+                            height: root.row-height;
+                            border-radius: Theme.radius-s;
+                            background: i == root.current-index ? Theme.selection : choice.has-hover ? Theme.hover : transparent;
+                            accessible-role: list-item;
+                            accessible-label: root.text-of(i);
+                            accessible-item-selectable: true;
+                            accessible-item-selected: i == root.current-index;
+                            accessible-action-default => { choice.clicked(); }
+                            choice := TouchArea {
+                                clicked => {
+                                    root.choose(i);
+                                    popup.close();
+                                }
+                            }
+                            HorizontalLayout {
+                                padding-left: Theme.space-s;
+                                padding-right: Theme.space-s;
+                                spacing: Theme.space-s;
+                                if root.swatches-of(i).length > 0: Swatches {
+                                    colours: root.swatches-of(i);
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.text-of(i);
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    color: i == root.current-index ? Theme.selection-text : Theme.text;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,87 @@
+# Fuzz targets for the file parsers (cargo-fuzz / libFuzzer).
+#
+# A workspace of its own: it needs a nightly toolchain and sanitizer flags,
+# so the main workspace (crates/*) neither builds nor tests it. See README.md.
+[package]
+name = "openrage-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+license = "GPL-3.0-only"
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+members = ["."]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rage-resource = { path = "../crates/rage-resource" }
+rage-formats = { path = "../crates/rage-formats" }
+rage-rpf = { path = "../crates/rage-rpf", features = ["rdr2"] }
+
+# Keep debug assertions and overflow checks on: an overflow is a finding.
+[profile.release]
+debug = 1
+debug-assertions = true
+overflow-checks = true
+
+# As in the app, third-party code wraps on overflow (the BC6 decoder shifts
+# out of range on some RDR2 textures); only OpenRAGE's own crates must not.
+[profile.release.package."*"]
+overflow-checks = false
+[profile.release.package.rage-core]
+overflow-checks = true
+[profile.release.package.rage-crypto]
+overflow-checks = true
+[profile.release.package.rage-resource]
+overflow-checks = true
+[profile.release.package.rage-formats]
+overflow-checks = true
+[profile.release.package.rage-rpf]
+overflow-checks = true
+[profile.release.package.rage-tfit2]
+overflow-checks = true
+
+[[bin]]
+name = "rpf7"
+path = "fuzz_targets/rpf7.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gta4_archive"
+path = "fuzz_targets/gta4_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rpf8"
+path = "fuzz_targets/rpf8.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resource"
+path = "fuzz_targets/resource.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rsc_file"
+path = "fuzz_targets/rsc_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "byte_formats"
+path = "fuzz_targets/byte_formats.rs"
+test = false
+doc = false
+bench = false

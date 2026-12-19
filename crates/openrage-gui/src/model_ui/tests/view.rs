@@ -2,7 +2,9 @@ use openrage_app::render::{Camera, View};
 
 use crate::browser::{Item, ItemKind};
 use crate::model_ui::*;
+use crate::preview::reset_preview;
 use crate::test_env::main_window;
+use crate::util::test_support::{Scratch, headless, install_app};
 use crate::with_app;
 use slint::Model;
 
@@ -114,4 +116,112 @@ fn a_file_that_is_no_particle_dictionary_gives_an_error_row() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].0, "Error");
     assert!(rows[0].1.starts_with("Cannot read the particle dictionary: "), "{}", rows[0].1);
+}
+
+/// A window on a game folder, with `walk.ycd` double-clicked: its models are being looked for.
+fn opening_walk() -> (AppWindow, Scratch) {
+    let s = Scratch::new("clips");
+    install_app(Some(s.path()));
+    let ui = headless();
+    open_clip_dictionary(&ui, "a.rpf/walk.ycd".into());
+    (ui, s)
+}
+
+fn no_models() -> anyhow::Result<ClipFacts> {
+    Ok(ClipFacts { info: vec![kv("Clips", 1)], models: Vec::new() })
+}
+
+#[test]
+fn a_double_clicked_animation_says_that_it_opens_until_it_is_known_why_not() {
+    let (ui, s) = opening_walk();
+    assert_eq!(ui.get_opening_file(), "walk.ycd");
+    assert!(ui.get_loading());
+    clips_looked_at(&ui, s.path(), "a.rpf/walk.ycd", Meta::new(), Err(anyhow::anyhow!("damaged")));
+    assert!(with_app(|a| a.clip_opening.is_none()));
+    assert_eq!(ui.get_status(), "Cannot open walk.ycd: damaged");
+}
+
+#[test]
+fn an_animation_goes_on_opening_when_another_file_is_selected() {
+    let (ui, s) = opening_walk();
+    reset_preview(&ui);
+    with_app(|a| a.play_when_ready = false);
+    assert_eq!(ui.get_opening_file(), "walk.ycd");
+    // What is found out about the other file does not end it, and its own result is not shown for the other one.
+    clips_looked_at(&ui, s.path(), "a.rpf/run.ycd", Meta::new(), no_models());
+    assert!(with_app(|a| a.clip_opening.is_some()));
+    clips_looked_at(&ui, s.path(), "a.rpf/walk.ycd", vec![kv("Type", "Clips")], no_models());
+    assert!(with_app(|a| a.clip_opening.is_none()));
+    assert!(ui.get_status().starts_with("No model to play walk.ycd on was found"));
+    assert_eq!(ui.get_suggest_title(), "");
+}
+
+#[test]
+fn an_animation_of_a_game_that_was_left_does_not_open() {
+    let (ui, _s) = opening_walk();
+    ui.set_status("".into());
+    clips_looked_at(&ui, Path::new("/another/game"), "a.rpf/walk.ycd", Meta::new(), no_models());
+    assert!(with_app(|a| a.clip_opening.is_none()));
+    assert_eq!(ui.get_status(), "");
+}
+
+#[test]
+fn a_selected_animation_shows_its_facts_once_they_are_found() {
+    let s = Scratch::new("clips");
+    install_app(Some(s.path()));
+    let ui = headless();
+    show_clip_dictionary(&ui, "a.rpf/walk.ycd".into(), vec![kv("Type", "Clips")]);
+    assert!(ui.get_suggest_pending() && ui.get_opening_file().is_empty());
+    let facts = Ok(ClipFacts { info: vec![kv("Clips", 3)], models: vec!["x.rpf/cs_dave.ydd".into()] });
+    clips_looked_at(&ui, s.path(), "a.rpf/walk.ycd", vec![kv("Type", "Clips")], facts);
+    assert!(!ui.get_suggest_pending());
+    assert_eq!(ui.get_info_rows().row_count(), 2);
+    assert_eq!(ui.get_suggestions().row_data(0).unwrap().name, "cs_dave.ydd");
+}
+
+/// A window with two models, the first one double-clicked while its preview loads.
+fn opening_car() -> (AppWindow, Scratch) {
+    let s = Scratch::new("pending-model");
+    s.write("cars/a.yft", b"x");
+    s.write("cars/b.yft", b"x");
+    install_app(Some(s.path()));
+    let ui = headless();
+    crate::navigate::navigate_now(&ui, "cars", false);
+    // As in an archive: a file on disk is never shown as a model.
+    with_app(|a| a.listing.as_mut().unwrap().items.iter_mut().for_each(|i| i.kind = ItemKind::Resource));
+    crate::select_row(&ui, 0);
+    ui.set_model_mode(false);
+    ui.set_preview_loading(true);
+    open_viewer(&ui);
+    (ui, s)
+}
+
+fn spinning(ui: &AppWindow) -> Vec<String> {
+    ui.get_files().iter().filter(|r| r.opening).map(|r| r.name.to_string()).collect()
+}
+
+#[test]
+fn a_double_clicked_model_goes_on_opening_when_another_one_is_selected() {
+    let (ui, _s) = opening_car();
+    assert_eq!(spinning(&ui), ["a.yft"]);
+    crate::select_row(&ui, 1);
+    assert!(with_app(|a| a.preview_opening.is_none()), "it loads on its own now");
+    assert_eq!(ui.get_status(), "Opening cars/a.yft …");
+    assert_eq!(spinning(&ui), ["a.yft"]);
+}
+
+#[test]
+fn a_double_clicked_model_no_longer_opens_once_its_preview_is_done() {
+    let (ui, _s) = opening_car();
+    crate::preview::preview_loaded(&ui);
+    assert!(with_app(|a| a.preview_opening.is_none()));
+}
+
+#[test]
+fn a_double_clicked_model_is_not_looked_for_in_another_game() {
+    let (ui, s) = opening_car();
+    with_app(|a| a.game_dir = Some(s.path().join("other")));
+    reset_preview(&ui);
+    assert!(with_app(|a| a.preview_opening.is_none()));
+    assert_ne!(ui.get_status(), "Opening cars/a.yft …");
 }

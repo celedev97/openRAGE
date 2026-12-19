@@ -23,8 +23,10 @@ pub struct Download {
     pub what: &'static str,
     pub url: &'static str,
     pub sha256: &'static str,
-    /// The file inside the archive, and its name in the game folder.
+    /// The file inside the archive.
     pub file: &'static str,
+    /// Its name in the game folder.
+    pub install_as: &'static str,
     /// Its project's page.
     pub page: &'static str,
 }
@@ -35,6 +37,7 @@ pub const RAGEOPENV: Download = Download {
     url: "https://github.com/Chiheb-Bacha/RageOpenV/releases/download/v1.0/RageOpenV.zip",
     sha256: "c39d574caa9db4462b20110e87a8229e48deeb2819883800c8e54f1c6c80548c",
     file: "RageOpenV.asi",
+    install_as: "RageOpenV.asi",
     page: "https://github.com/Chiheb-Bacha/RageOpenV",
 };
 
@@ -45,8 +48,13 @@ pub const ASI_LOADER: Download = Download {
           Ultimate-ASI-Loader-NoPDB_x64.zip",
     sha256: "b0ba9ddb919ea41f206c3acfbb016264bfecbb4a1683a8c3529ce02eec330c9f",
     file: "dinput8.dll",
+    install_as: "dinput8.dll",
     page: "https://github.com/ThirteenAG/Ultimate-ASI-Loader",
 };
+
+/// The same Ultimate ASI Loader as `xinput1_4.dll`: GTA V Enhanced does not import `dinput8.dll` (it imports
+/// `xinput1_4.dll`), so a loader of that name is never loaded when the game starts.
+pub const ASI_LOADER_ENHANCED: Download = Download { install_as: "xinput1_4.dll", ..ASI_LOADER };
 
 /// Largest archive that is downloaded, and largest file taken out of one.
 const MAX_BYTES: u64 = 32 << 20;
@@ -61,6 +69,8 @@ pub struct Missing {
     pub plugin: bool,
     /// No ASI loader that would load such a plugin.
     pub asi_loader: bool,
+    /// The game is GTA V Enhanced, which takes its loader under another name.
+    pub enhanced: bool,
 }
 
 impl Missing {
@@ -68,7 +78,7 @@ impl Missing {
     pub fn downloads(self) -> Vec<Download> {
         let mut out = Vec::new();
         if self.asi_loader {
-            out.push(ASI_LOADER);
+            out.push(if self.enhanced { ASI_LOADER_ENHANCED } else { ASI_LOADER });
         }
         if self.plugin {
             out.push(RAGEOPENV);
@@ -101,7 +111,7 @@ pub fn missing(game_dir: &Path) -> Option<Missing> {
         return None;
     }
     let plugin = !status.mods.iter().any(|m| m.enabled && PLUGINS.contains(&m.name.to_ascii_lowercase().as_str()));
-    let missing = Missing { plugin, asi_loader: status.loader().is_none() };
+    let missing = Missing { plugin, asi_loader: status.loader().is_none(), enhanced: status.enhanced };
     (missing.plugin || missing.asi_loader).then_some(missing)
 }
 
@@ -164,7 +174,7 @@ pub fn install(
             progress(d.what, done, total)
         })
         .with_context(|| format!("it is also at {}", d.page))?;
-        files.push((d.file, unpack(&archive, d.file)?));
+        files.push((d.install_as, unpack(&archive, d.file)?));
     }
     install_files(game_dir, &files)
 }

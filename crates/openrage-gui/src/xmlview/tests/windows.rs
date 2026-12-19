@@ -190,3 +190,35 @@ fn opening_plain_xml_as_text_reads_the_file_itself() {
     assert_eq!(editor.get_path(), "plain.xml");
     assert_eq!(editor.get_text(), MAP);
 }
+
+/// A PSO file as Red Dead Redemption 2 has them: a structure with the number 2.5.
+fn rdr2_pso() -> Vec<u8> {
+    let word = |text: &[u8; 4]| u32::from_be_bytes(*text);
+    let fill = word(b"pppp");
+    let data = [word(b"PSIN"), 32, fill, fill, 2.5f32.to_bits(), 0, 0, 0];
+    let map = [word(b"PMAP"), 40, 1, 0, 0x0001_7070, fill, 0x1234_5678, 16, 0, 16];
+    let schema = [word(b"PSCH"), 44, 1, 0x1234_5678, 20, 1, 16, 0, 0x2345_6789, 0x0700_0000, 0];
+    [&data[..], &map, &schema].concat().iter().flat_map(|v| v.to_be_bytes()).collect()
+}
+
+#[test]
+fn rdr2_metadata_opens_as_text_that_can_be_saved() {
+    let dir = Scratch::new("xmlview-rdr2");
+    dir.write("RDR2.exe", b"");
+    dir.write("a.ymt", &rdr2_pso());
+    let ui = main_window();
+    with_app(|a| a.game_dir = Some(dir.path().to_path_buf()));
+    let win = opened(&ui, "a.ymt", crate::read_xml(&ui, "a.ymt").unwrap());
+    assert!(win.get_plain_text());
+    win.invoke_open_text();
+    let editor = crate::editor::newest().expect("an editor window");
+    assert_eq!(editor.get_locked_reason(), "");
+    assert!(
+        editor.get_status().ends_with("XML of a PSO file, saved back in its own format"),
+        "{}",
+        editor.get_status()
+    );
+    let doc = as_document("a.ymt".into(), crate::read_xml(&ui, "a.ymt").unwrap()).unwrap();
+    let saved = doc.save_bytes(&doc.text.replace("2.5", "7")).unwrap();
+    assert_eq!(saved[16..20], 7f32.to_be_bytes());
+}

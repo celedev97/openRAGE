@@ -26,7 +26,7 @@ fn error_text(r: Result<impl Sized, RpfError>) -> String {
 }
 
 #[test]
-fn nested_archives_are_stored_and_other_files_are_deflated_when_that_is_smaller() {
+fn archives_sounds_and_videos_are_stored_and_other_files_are_deflated_when_that_is_smaller() {
     let RawEntry::Binary { compressed, data, size, encrypted } = file_entry("a.txt", b"abc".repeat(200)).unwrap()
     else {
         panic!()
@@ -35,8 +35,12 @@ fn nested_archives_are_stored_and_other_files_are_deflated_when_that_is_smaller(
     let RawEntry::Binary { compressed, data, .. } = file_entry("tiny.txt", b"ab".to_vec()).unwrap() else { panic!() };
     assert!(!compressed, "a file that does not shrink stays as it is");
     assert_eq!(data, b"ab");
-    let RawEntry::Binary { compressed, data, .. } = file_entry("N.RPF", b"abc".repeat(200)).unwrap() else { panic!() };
-    assert!(!compressed && data.len() == 600, "nested archives are never compressed");
+    for name in ["N.RPF", "sfx/boar_near.awc", "movies/Intro.BIK"] {
+        let RawEntry::Binary { compressed, data, size, .. } = file_entry(name, b"abc".repeat(200)).unwrap() else {
+            panic!()
+        };
+        assert!(!compressed && data.len() == 600 && size == 600, "{name} is never compressed");
+    }
 }
 
 #[test]

@@ -58,7 +58,7 @@ pub type Fields = Vec<(String, String)>;
 
 /// The value of a simple element: its `value` (or `ref`) attribute, `x, y, z`
 /// of a vector, or its text. `None` for elements with children.
-pub(super) fn simple_value(node: roxmltree::Node) -> Option<String> {
+pub(crate) fn simple_value(node: roxmltree::Node) -> Option<String> {
     if let Some(v) = node.attribute("value").or_else(|| node.attribute("ref")) {
         return Some(v.to_owned());
     }
@@ -345,6 +345,7 @@ pub fn asset(v: Vehicle) -> super::Asset {
     let mut ids = vec![("handling".to_owned(), v.handling_id.clone())];
     ids.extend(super::file_rows(v.model_path.as_ref(), &v.meta_path));
     super::Asset {
+        game: super::GTA5,
         category: super::Category::Vehicles,
         stats: stats(&v),
         ids,

@@ -4,7 +4,7 @@ use super::*;
 use rage_formats::{drawable, ydr_write};
 use ydr_write::Place;
 
-/// Writes every Enhanced `.ydr`, `.yft` (the body and the children's own
+/// Writes every GTA V `.ydr`, `.yft` (the body and the children's own
 /// models: wheels) and `.ydd` (every drawable) anew with its own meshes
 /// (through the model writer) and compares what the reader gets back.
 /// Skinned meshes keep the bones and weights of every vertex.
@@ -60,9 +60,6 @@ const CHECK_TEXTURE_SIDE: u32 = 2;
 const CHECK_TEXTURE_RGBA: [u8; 16] = [200; 16];
 
 fn check_model_writer(res: &rage_resource::Resource, name: &str) -> Result<Written> {
-    if res.version != drawable::VERSION_YDR_ENHANCED && res.version != drawable::VERSION_YFT_ENHANCED {
-        return Ok((0, 0, 0));
-    }
     let chosen = chosen_places(res, name)?;
     if chosen.is_empty() {
         return Ok((0, 0, 0));
@@ -129,6 +126,7 @@ fn new_mesh(m: &drawable::Mesh) -> ydr_write::NewMesh {
         indices: m.indices.clone(),
         bones,
         blend,
+        ..Default::default()
     }
 }
 
@@ -155,7 +153,7 @@ fn check_meshes_written(res: &rage_resource::Resource, name: &str, chosen: &Chos
     let parts: Vec<ydr_write::Part> = chosen
         .iter()
         .zip(&lods)
-        .map(|((place, _), l)| ydr_write::Part { place: *place, lods: l, materials: None })
+        .map(|((place, _), l)| ydr_write::Part { place: *place, lods: l, materials: None, distances: None })
         .collect();
     let file = ydr_write::replace_parts(res, &parts, None)?;
     let after_res = rage_resource::Resource::from_rsc7(&file)?;
@@ -247,7 +245,12 @@ fn check_materials_written(res: &rage_resource::Resource, chosen: &ChosenPlaces)
         .iter()
         .zip(&lods)
         .zip(&materials)
-        .map(|(((place, _), l), mats)| ydr_write::Part { place: *place, lods: l, materials: Some(mats) })
+        .map(|(((place, _), l), mats)| ydr_write::Part {
+            place: *place,
+            lods: l,
+            materials: Some(mats),
+            distances: None,
+        })
         .collect();
     let file = match ydr_write::replace_parts(res, &parts, None) {
         Ok(f) => f,

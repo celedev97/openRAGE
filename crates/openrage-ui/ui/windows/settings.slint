@@ -5,6 +5,7 @@ import { ComboBox, ScrollView, Palette } from "std-widgets.slint";
 import { AccentButton, Button, CheckBox, LineEdit, PillTabs } from "../widgets.slint";
 import { Theme } from "../theme.slint";
 import { GameRow, PluginRow } from "../types.slint";
+import { TourNames, TourOverlay, TourRow, TourStep } from "../components/tour.slint";
 
 // A group of settings: a card with an icon, a title, optionally one line on
 // what the group is about, and its rows below.
@@ -275,6 +276,15 @@ export component SettingsWindow inherits Window {
     callback text-scale-chosen(float);
     callback uninstall-plugin(string);
     in-out property <bool> update-check;
+    // Tours start on their own the first time their view opens (saved as `tours_off`, inverted);
+    // showing them all again forgets which were seen.
+    in-out property <bool> tours-auto;
+    callback tours-auto-changed(bool);
+    callback tours-reset();
+    // Every tour, to start or to show again by itself.
+    in property <[TourRow]> tour-rows;
+    callback tour-start(string);
+    callback tour-reset(string);
     callback update-check-changed(bool);
     callback update-check-now();
     // How much is logged (index into log-levels), and the log file itself.
@@ -294,6 +304,16 @@ export component SettingsWindow inherits Window {
     // Closes this window (before the main window shows a dialog of its own).
     callback close-window();
     property <color> chosen: root.parse-hex(root.accent-hex);
+    // The guided tour of this window (`settings` while it runs, "" otherwise) and its step; it was read to its
+    // end or skipped; no tour is to start on its own any more.
+    in-out property <string> tour;
+    in-out property <int> tour-index;
+    callback tour-done(string);
+    callback tour-all-off();
+    // The group the tour points at; the tab on show places it, as the tour cannot see into the tabs.
+    property <TourStep> tour-mark;
+    // The tab that was on show when the tour started; the tour shows it again at its end.
+    property <int> tour-from-tab;
 
     changed theme-mode => { root.apply-theme(); }
     init => { root.apply-theme(); }
@@ -302,24 +322,57 @@ export component SettingsWindow inherits Window {
         Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
 
+    // Each step of the tour shows the tab it is about.
+    changed tour-index => {
+        if root.tour == "settings" {
+            root.settings-tab = root.tour-tab(root.tour-index);
+        }
+    }
+
+    // Shows the tour of the settings from its first step.
+    public function start-tour() {
+        if root.tour == "" {
+            root.tour-from-tab = root.settings-tab;
+        }
+        root.tour-index = 0;
+        root.settings-tab = 0;
+        root.tour = "settings";
+    }
+
+    // The tab a step of the tour is about.
+    pure function tour-tab(index: int) -> int {
+        [0, 0, 1, 2, 3, 2][index]
+    }
+
+    function end-tour() {
+        root.tour = "";
+        root.settings-tab = root.tour-from-tab;
+    }
+
     VerticalLayout {
         padding: Theme.space-l;
         VerticalLayout {
             vertical-stretch: 1;
             spacing: Theme.space-l;
-            PillTabs {
+            tour-tabs := PillTabs {
                 tabs: [@tr("Appearance"), @tr("Game"), @tr("Behaviour"), @tr("Plugins")];
                 current <=> root.settings-tab;
             }
             if root.settings-tab == 0: VerticalLayout {
                 vertical-stretch: 1;
+                property <TourStep> mark: {
+                    x: tour-language.absolute-position.x, y: tour-language.absolute-position.y,
+                    width: tour-language.width, height: tour-language.height,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
                 ScrollView {
                     VerticalLayout {
                         alignment: start;
                         spacing: Theme.space-l;
                         padding: Theme.space-m;
                         padding-left: 0;
-                        SettingsGroup {
+                        tour-language := SettingsGroup {
                             icon: @image-url("../icons/lang.svg");
                             title: @tr("Language");
                             description: @tr("The language of menus, dialogs and messages.");
@@ -583,13 +636,19 @@ export component SettingsWindow inherits Window {
             }
             if root.settings-tab == 1: VerticalLayout {
                 vertical-stretch: 1;
+                property <TourStep> mark: {
+                    x: tour-game.absolute-position.x, y: tour-game.absolute-position.y,
+                    width: tour-game.width, height: tour-game.height,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
                 ScrollView {
                     VerticalLayout {
                         alignment: start;
                         spacing: Theme.space-l;
                         padding: Theme.space-m;
                         padding-left: 0;
-                        SettingsGroup {
+                        tour-game := SettingsGroup {
                             icon: @image-url("../icons/open.svg");
                             title: @tr("Open game");
                             HorizontalLayout {
@@ -649,13 +708,31 @@ export component SettingsWindow inherits Window {
             }
             if root.settings-tab == 2: VerticalLayout {
                 vertical-stretch: 1;
+                // The Mods group (between Windows and Updates), or the Tours group.
+                property <TourStep> mark: root.tour-index == 5 ? {
+                    x: tour-tours.absolute-position.x, y: tour-tours.absolute-position.y,
+                    width: tour-tours.width, height: tour-tours.height,
+                } : {
+                    x: tour-updates.absolute-position.x,
+                    y: tour-windows.absolute-position.y + tour-windows.height + Theme.space-l,
+                    width: tour-updates.width,
+                    height: tour-updates.absolute-position.y - tour-windows.absolute-position.y - tour-windows.height - 2 * Theme.space-l,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
+                // While the tour points at the Mods or the Tours group, it sits at the bottom of the view, leaving room
+                // for the bubble above it.
+                property <length> tour-bottom: root.tour-index == 5 ? tour-tours.y + tour-tours.height : tour-updates.y - Theme.space-l;
                 ScrollView {
+                    content-y: root.tour == "settings" && (root.tour-index == 3 || root.tour-index == 5)
+                        ? max(self.visible-height - self.content-height, min(0px, self.visible-height - parent.tour-bottom - Theme.space-m))
+                        : 0;
                     VerticalLayout {
                         alignment: start;
                         spacing: Theme.space-l;
                         padding: Theme.space-m;
                         padding-left: 0;
-                        SettingsGroup {
+                        tour-windows := SettingsGroup {
                             icon: @image-url("../icons/panel-right.svg");
                             title: @tr("Windows");
                             CheckBox {
@@ -709,7 +786,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             CheckBox {
-                                text: @tr("Show the game as it sees itself with mods (mods overlay)");
+                                text: @tr("Preview the game with mods (only changes what OpenRAGE shows)");
                                 enabled: root.mods-available;
                                 checked: root.mods-overlay;
                                 toggled => {
@@ -718,7 +795,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        SettingsGroup {
+                        tour-updates := SettingsGroup {
                             icon: @image-url("../icons/import.svg");
                             title: @tr("Updates");
                             CheckBox {
@@ -749,6 +826,51 @@ export component SettingsWindow inherits Window {
                                     wrap: word-wrap;
                                     color: Theme.text-muted;
                                     text: root.update-status != "" ? root.update-status : root.update-version;
+                                }
+                            }
+                        }
+                        tour-tours := SettingsGroup {
+                            icon: @image-url("../icons/help.svg");
+                            title: @tr("Tours");
+                            CheckBox {
+                                text: @tr("Start a view's tour on its own the first time the view is opened");
+                                checked: root.tours-auto;
+                                toggled => {
+                                    root.tours-auto = self.checked;
+                                    root.tours-auto-changed(self.checked);
+                                }
+                            }
+                            for t in root.tour-rows: HorizontalLayout {
+                                spacing: Theme.space-s;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: TourNames.title(t.id);
+                                        color: Theme.text;
+                                    }
+                                    Text {
+                                        text: t.seen ? @tr("Seen") : !t.can-start ? TourNames.note(t.id) : @tr("Not seen yet");
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-muted;
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Start");
+                                    enabled: t.can-start;
+                                    clicked => { root.tour-start(t.id); }
+                                }
+                                Button {
+                                    text: @tr("Reset");
+                                    enabled: t.seen;
+                                    clicked => { root.tour-reset(t.id); }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                Button {
+                                    text: @tr("Show all tours again");
+                                    clicked => { root.tours-reset(); }
                                 }
                             }
                         }
@@ -819,18 +941,26 @@ export component SettingsWindow inherits Window {
             }
             if root.settings-tab == 3: VerticalLayout {
                 vertical-stretch: 1;
+                // The note on plugins and the buttons below it.
+                property <TourStep> mark: {
+                    x: tour-plugins.absolute-position.x, y: tour-plugins.absolute-position.y,
+                    width: tour-plugins.width,
+                    height: tour-plugin-buttons.absolute-position.y + tour-plugin-buttons.height - tour-plugins.absolute-position.y,
+                };
+                init => { root.tour-mark = self.mark; }
+                changed mark => { root.tour-mark = self.mark; }
                 ScrollView {
                     VerticalLayout {
                         alignment: start;
                         spacing: Theme.space-l;
                         padding: Theme.space-m;
                         padding-left: 0;
-                        Text {
+                        tour-plugins := Text {
                             text: @tr("Plugins add previews and actions for more file types. They run in a sandbox: they see only the files you open with them, plus the game's files if you allow it, and cannot change anything or go online. New plugins stay off until you turn them on.");
                             wrap: word-wrap;
                             color: Theme.text-muted;
                         }
-                        HorizontalLayout {
+                        tour-plugin-buttons := HorizontalLayout {
                             alignment: start;
                             spacing: Theme.space-s;
                             AccentButton {
@@ -907,6 +1037,89 @@ export component SettingsWindow inherits Window {
                     }
                 }
             }
+        }
+    }
+
+    // The guided tour of the settings (its row in Behaviour → Tours; never on its own).
+    if root.tour == "settings": TourOverlay {
+        index <=> root.tour-index;
+        steps: [
+            {
+                icon: @image-url("../icons/settings.svg"),
+                title: @tr("Four tabs"),
+                body: @tr("Pick a tab; there is no Save button."),
+                points: [
+                    { label: @tr("Appearance"), text: @tr("language, colours and text size") },
+                    { label: @tr("Game"), text: @tr("switch or add a game") },
+                    { label: @tr("Behaviour"), text: @tr("windows, mods, updates and tours") },
+                    { label: @tr("Plugins"), text: @tr("more file types") },
+                ],
+                x: tour-tabs.absolute-position.x, y: tour-tabs.absolute-position.y, width: tour-tabs.width, height: tour-tabs.height,
+            },
+            {
+                icon: @image-url("../icons/lang.svg"),
+                title: @tr("How OpenRAGE looks"),
+                body: @tr("The language first, the look below it."),
+                points: [
+                    { label: @tr("Colours"), text: @tr("light or dark, and the accent colour") },
+                    { label: @tr("Text"), text: @tr("a larger or smaller size") },
+                    { label: @tr("Animations"), text: @tr("less motion") },
+                    { label: @tr("File list"), text: @tr("how folders and files are grouped") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/open.svg"),
+                title: @tr("Your games"),
+                body: @tr("The game OpenRAGE shows."),
+                points: [
+                    { label: @tr("Switch game…"), text: @tr("to another game you set up") },
+                    { label: @tr("Add or change a game…"), text: @tr("a new game or another folder") },
+                    { label: @tr("GTA VI names"), text: @tr("names for archive entries, under Behaviour") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/folder-mods.svg"),
+                title: @tr("Where changes go"),
+                body: @tr("Changes go into the {} folder, not into the game.", root.overlay-folder),
+                points: [
+                    { label: @tr("Game files"), text: @tr("write into them directly (not for GTA VI)") },
+                    { label: @tr("Keep a copy"), text: @tr("of an archive before it is changed in place") },
+                    { label: @tr("Mods overlay"), text: @tr("show the game as it sees itself with mods") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/package.svg"),
+                title: @tr("Plugins"),
+                body: @tr("Plugins run in a sandbox and stay off until you turn them on."),
+                points: [
+                    { label: @tr("Install plugin…"), text: @tr("from its package") },
+                    { label: @tr("Plugin folder"), text: @tr("put a plugin's folder there, then reload") },
+                    { label: @tr("On"), text: @tr("switch a plugin on in the list below") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+            {
+                icon: @image-url("../icons/help.svg"),
+                title: @tr("Tours"),
+                body: @tr("Every tour of OpenRAGE, this one included."),
+                points: [
+                    { label: @tr("Start"), text: @tr("show a tour now") },
+                    { label: @tr("Reset"), text: @tr("forget that a tour was seen") },
+                    { label: @tr("Show all tours again"), text: @tr("forget all, turn tours on") },
+                ],
+                x: root.tour-mark.x, y: root.tour-mark.y, width: root.tour-mark.width, height: root.tour-mark.height,
+            },
+        ];
+        done => {
+            root.end-tour();
+            root.tour-done("settings");
+        }
+        all-off => {
+            root.end-tour();
+            root.tour-all-off();
         }
     }
 }

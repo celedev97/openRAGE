@@ -174,3 +174,12 @@ fn places_that_are_not_folders_or_empty_drops_say_why() {
     drop_on(&ui, &outside(&s, &[("a.txt", "a")]));
     assert_eq!(ui.get_status(), "Open a game first.");
 }
+
+#[test]
+fn a_dropped_package_is_installed_not_copied() {
+    let s = game_folder();
+    let ui = window_at(&s, "");
+    drop_on(&ui, &outside(&s, &[("mod.oiv", "not really a package")]));
+    assert!(!ui.get_drop_visible());
+    assert!(with_app(|a| a.pending_drop.is_none()));
+}

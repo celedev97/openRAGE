@@ -400,6 +400,13 @@ impl Rpf9 {
         e.name_hash32.filter(|_| native.is_unnamed(e))
     }
 
+    /// The 64-bit hash of an entry's path in the archive without a known
+    /// extension, if the archive's own table has one. Files refer to others
+    /// by it.
+    pub fn name_hash64(&self, entry: &Entry) -> Option<u64> {
+        self.native_entry(entry)?.1.name_hash64
+    }
+
     /// How many entries of the archive's own table have a name, and how many
     /// there are; `None` for a recovery view, whose entries have none.
     pub fn name_counts(&self) -> Option<(usize, usize)> {

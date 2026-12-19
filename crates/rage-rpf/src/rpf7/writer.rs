@@ -67,12 +67,16 @@ fn normalize(path: &str) -> String {
     path.replace('\\', "/").trim_matches('/').to_owned()
 }
 
-/// A plain file as it should be stored. Nested `.rpf` archives are stored
-/// uncompressed (the game requires that); everything else is deflated
-/// unless that would not fit the 24-bit size field.
+/// Kinds of files that are stored as they are: nested archives (the game requires that), and sound containers
+/// and videos, which are read piece by piece while they play. The game's own archives deflate none of them.
+const STORED: [&str; 3] = [".rpf", ".awc", ".bik"];
+
+/// A plain file as it should be stored: the kinds in [`STORED`] uncompressed;
+/// everything else is deflated unless that would not fit the 24-bit size field.
 pub fn file_entry(path: &str, data: Vec<u8>) -> Result<RawEntry, RpfError> {
     let size = u32::try_from(data.len()).map_err(|_| err("file larger than 4 GiB"))?;
-    if path.to_ascii_lowercase().ends_with(".rpf") {
+    let name = path.to_ascii_lowercase();
+    if STORED.iter().any(|ext| name.ends_with(ext)) {
         return Ok(RawEntry::Binary { data, compressed: false, size, encrypted: false });
     }
     let mut enc = DeflateEncoder::new(Vec::new(), Compression::default());

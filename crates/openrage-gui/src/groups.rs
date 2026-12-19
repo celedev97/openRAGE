@@ -143,24 +143,19 @@ pub(crate) fn list_line_of(groups: &[Group], row: usize) -> usize {
 pub(crate) fn tile_lines(groups: &[Group], rows: usize, per_line: usize) -> Vec<TileLine> {
     let per_line = per_line.max(1);
     let mut lines = Vec::new();
-    let tiles = |lines: &mut Vec<TileLine>, start: usize, shown: usize, headers: usize| {
+    let tiles = |lines: &mut Vec<TileLine>, start: usize, shown: usize| {
         for first in (start..start + shown).step_by(per_line) {
             let count = per_line.min(start + shown - first);
-            lines.push(TileLine {
-                header: -1,
-                start: first as i32,
-                count: count as i32,
-                headers_before: headers as i32,
-            });
+            lines.push(TileLine { header: -1, start: first as i32, count: count as i32 });
         }
     };
     if groups.is_empty() {
-        tiles(&mut lines, 0, rows, 0);
+        tiles(&mut lines, 0, rows);
         return lines;
     }
     for (g, group) in groups.iter().enumerate() {
-        lines.push(TileLine { header: g as i32, start: -1, count: 0, headers_before: g as i32 });
-        tiles(&mut lines, group.start, group.shown, g + 1);
+        lines.push(TileLine { header: g as i32, start: -1, count: 0 });
+        tiles(&mut lines, group.start, group.shown);
     }
     lines
 }
@@ -234,6 +229,13 @@ pub(crate) fn toggle(ui: &AppWindow, group: i32) {
     if known {
         refresh_files(ui, None);
     }
+}
+
+/// Takes the group of the file `name` of the open folder off the folded ones; whether it was folded.
+pub(crate) fn unfold(a: &mut App, name: &str) -> bool {
+    let item = a.listing.as_ref().and_then(|l| l.items.iter().find(|i| i.name.eq_ignore_ascii_case(name)));
+    let Some(title) = item.map(|i| a.group_by.title(i)) else { return false };
+    a.folded_groups.remove(&title)
 }
 
 /// Folds every group away (`true`) or shows them all.

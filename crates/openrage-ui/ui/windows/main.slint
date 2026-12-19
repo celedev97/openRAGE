@@ -6,8 +6,10 @@ import { Theme, Icons } from "../theme.slint";
 import { ClipRow, FavouriteNode, FavouriteRow, GameRow, GizmoAxis, InfoRow, PluginRow } from "../types.slint";
 import { AssetCard, AssetChip, AssetStat, AssetField, AssetFile, AssetExplorer } from "assets.slint";
 import { ModHubView } from "modhub.slint";
+import { TourOverlay, TourRow } from "../components/tour.slint";
 import { SideNav, Sections } from "nav.slint";
-import { AccentButton, Arrow, AxisGizmo, Button, CheckBox, CopyText, Dialog, EditModeStrip, FormatIcon, HeaderCell, IconButton, InfoValue, LineEdit, ModelControls, PillTabs, Spinner, Splitter, UnlockDialog } from "../widgets.slint";
+import { ExportNames, TextureExport } from "export_names.slint";
+import { AccentButton, Arrow, AxisGizmo, Button, CheckBox, CopyText, Dialog, EditModeStrip, FormatIcon, HeaderCell, IconButton, InfoValue, LineEdit, LoadingOverlay, LoadingPill, ModelControls, PillTabs, Spinner, Splitter, UnlockDialog } from "../widgets.slint";
 
 export struct TreeRow {
     name: string,
@@ -19,6 +21,8 @@ export struct TreeRow {
     tint: color,
     // An archive: offers "Duplicate to mods folder".
     archive: bool,
+    // It is being opened: a spinner takes the icon's place.
+    opening: bool,
 }
 
 // A third-party crate in the About dialog.
@@ -114,8 +118,6 @@ export struct TileLine {
     header: int,
     start: int,
     count: int,
-    // How many headings stand above this line (the others are lines of tiles).
-    headers-before: int,
 }
 
 // A group of the file list (View → Group by).
@@ -142,6 +144,8 @@ export struct FileRow {
     // The file's own picture in place of the type's icon (a program's icon), if it has one.
     has-picture: bool,
     picture: image,
+    // It is being opened: a spinner takes the icon's place.
+    opening: bool,
     // Double-click navigates into it (folder, archive, texture dictionary, search hit).
     can-open: bool,
     // A texture dictionary or audio container: the context menu offers the other way to open it than a
@@ -149,19 +153,14 @@ export struct FileRow {
     other-way: int,
     // Has a 3D or image view (model, texture).
     can-view: bool,
-    is-model: bool,
-    // A GTA V model or texture dictionary: exportable as OpenIV openFormats text.
-    is-openformats: bool,
-    // … and openFormats files can be imported onto it (not drawable dictionaries).
+    // The "Export to …" entries of its context menu, by action (`exports::of`; titles in `ExportNames`).
+    exports: [string],
+    // A GTA V model or texture dictionary that openFormats files can be imported onto (not drawable dictionaries).
     can-import-openformats: bool,
     // A text file (opens in the text editor).
     can-edit-text: bool,
     // Binary metadata (.ymap, .ytyp, .ymt, …) shown as XML.
     is-meta: bool,
-    // Text table (.gxt2, .nametable) edited as text.
-    is-table: bool,
-    // Scaleform movie (.gfx): exportable as .swf.
-    is-gfx: bool,
     // Context-menu entries added by plugins.
     plugin-actions: [string],
     // A game file not yet in the overlay folder: offers "Duplicate to mods folder".
@@ -170,10 +169,14 @@ export struct FileRow {
     marked: bool,
     // A file or folder on disk (not inside an archive): offers "Move to trash".
     on-disk: bool,
+    // Is on disk or inside an archive on disk: offers "Show in File Explorer".
+    can-reveal: bool,
     // "Extract as" offers textures as images / metadata as XML for it (folders and archives: both).
     as-textures: bool,
     as-xml: bool,
     as-models: bool,
+    as-audio: bool,
+    as-openformats: bool,
 }
 
 // A vertical divider for toolbars: fills the row's height (layouts override
@@ -193,7 +196,7 @@ component TreeItem inherits Rectangle {
     in property <bool> selected;
     // Archives can be duplicated to the overlay folder (the game has one that takes whole files).
     in property <bool> duplicable;
-    in property <bool> can-edit;
+    in property <bool> can-change;
     in property <string> overlay-folder: "mods";
     // The favourite folders used last, offered in the context menu.
     in property <[string]> favourite-recent;
@@ -228,6 +231,7 @@ component TreeItem inherits Rectangle {
             name: item.icon;
             // On the filled selection the type color would clash with the accent.
             tint: selected ? Theme.selection-text : item.tint;
+            opening: item.opening;
         }
         Text {
             text: item.name;
@@ -254,10 +258,15 @@ component TreeItem inherits Rectangle {
                 icon: @image-url("../icons/menu/extract.svg");
                 activated => { root.action("extract"); }
             }
+            MenuItem {
+                title: @tr("Show in File Explorer");
+                icon: @image-url("../icons/menu/folder.svg");
+                activated => { root.action("reveal"); }
+            }
             if item.archive && root.duplicable: MenuItem {
                 title: @tr("Duplicate to {} folder", root.overlay-folder);
                 icon: @image-url("../icons/menu/copy.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("duplicate"); }
             }
             MenuSeparator { }
@@ -287,6 +296,19 @@ Menu {
                 activated => { root.action("copy-path"); }
             }
         }
+    }
+}
+
+// In the line of the file list that is being brought into view: says over and over that the line is there, so that
+// its real place can be looked at.
+component RevealProbe {
+    callback found();
+    width: 0px;
+    height: 0px;
+    Timer {
+        interval: 16ms;
+        running: true;
+        triggered => { root.found(); }
     }
 }
 
@@ -344,8 +366,14 @@ component FileItem inherits Rectangle {
     // Context of the current folder, for the context menu.
     in property <bool> archive-mode;
     in property <bool> texture-mode;
+    // The rows are the sounds of an opened audio container.
+    in property <bool> sound-mode;
     in property <bool> history-mode;
-    in property <bool> can-edit;
+    // An edit action can be asked for (while editing is locked it asks to unlock first).
+    in property <bool> can-change;
+    // The selected row is a file or folder on disk that can be replaced / renamed.
+    in property <bool> disk-replace;
+    in property <bool> disk-rename;
     in property <string> overlay-folder: "mods";
     // The favourite folders used last, offered in the context menu.
     in property <[string]> favourite-recent;
@@ -356,10 +384,14 @@ component FileItem inherits Rectangle {
     in property <bool> marked-textures;
     in property <bool> marked-xml;
     in property <bool> marked-models;
+    in property <bool> marked-audio;
+    in property <bool> marked-openformats;
     property <bool> multi: item.marked && root.marked-count > 1;
     property <bool> offer-textures: root.multi ? root.marked-textures : item.as-textures;
     property <bool> offer-xml: root.multi ? root.marked-xml : item.as-xml;
     property <bool> offer-models: root.multi ? root.marked-models : item.as-models;
+    property <bool> offer-audio: root.multi ? root.marked-audio : item.as-audio;
+    property <bool> offer-openformats: root.multi ? root.marked-openformats : item.as-openformats;
     // How the click in progress started: 0 plain, 1 with Ctrl (adds the row), 2 with Shift (a range).
     property <int> click-mode;
     callback select();
@@ -428,6 +460,7 @@ component FileItem inherits Rectangle {
                 tint: selected && focused ? Theme.selection-text : item.tint;
                 has-picture: item.has-picture;
                 picture: item.picture;
+                opening: item.opening;
                 container: item.can-open && !Icons.folder(item.icon) && item.icon != "archive";
                 Tooltip {
                     text: @markdown("\{item.name + " · " + item.kind + (item.mark-tip != "" ? "\n\n" + item.mark-tip : "")}");
@@ -468,6 +501,7 @@ component FileItem inherits Rectangle {
             tint: selected && focused ? Theme.selection-text : item.tint;
             has-picture: item.has-picture;
             picture: item.picture;
+            opening: item.opening;
             container: item.can-open && !Icons.folder(item.icon) && item.icon != "archive";
             Tooltip {
                 text: @markdown("\{item.can-open && !Icons.folder(item.icon) && item.icon != "archive" ? @tr("Contains files — double-click to open") : item.kind}");
@@ -570,21 +604,6 @@ component FileItem inherits Rectangle {
                 icon: @image-url("../icons/menu/text.svg");
                 activated => { root.action("xml-view"); }
             }
-            if item.is-gfx: MenuItem {
-                title: @tr("Export as SWF…");
-                icon: @image-url("../icons/menu/export.svg");
-                activated => { root.action("swf"); }
-            }
-            if item.is-table: MenuItem {
-                title: @tr("Export as text…");
-                icon: @image-url("../icons/menu/export.svg");
-                activated => { root.action("text-export"); }
-            }
-            if item.is-meta: MenuItem {
-                title: @tr("Export XML…");
-                icon: @image-url("../icons/menu/export.svg");
-                activated => { root.action("xml"); }
-            }
             if item.plugin-actions.length > 0: MenuSeparator {}
             for title[i] in item.plugin-actions: MenuItem {
                 title: title;
@@ -601,13 +620,25 @@ component FileItem inherits Rectangle {
                 icon: @image-url("../icons/menu/export.svg");
                 activated => { root.action("system"); }
             }
-            if !root.history-mode: MenuItem {
-                title: root.multi ? @tr("Extract {} selected…", root.marked-count) : @tr("Extract…");
+            if !root.history-mode: MenuSeparator { }
+            if !root.history-mode && root.multi: MenuItem {
+                title: @tr("Extract {} selected…", root.marked-count);
                 icon: @image-url("../icons/menu/extract.svg");
                 activated => { root.action("extract"); }
             }
-            if !root.history-mode && (root.offer-textures || root.offer-xml || root.offer-models): Menu {
-                title: root.multi ? @tr("Extract {} selected as", root.marked-count) : @tr("Extract as");
+            if !root.history-mode && !root.multi: MenuItem {
+                title: @tr("Extract…");
+                icon: @image-url("../icons/menu/extract.svg");
+                activated => { root.action("extract"); }
+            }
+            for export in root.multi && !root.texture-mode ? [] : item.exports: MenuItem {
+                title: ExportNames.title(export);
+                icon: ExportNames.icon(export);
+                activated => { root.action(export); }
+            }
+            if !root.history-mode && (root.offer-textures || root.offer-xml || root.offer-models || root.offer-audio || root.offer-openformats): Menu {
+                title: root.multi ? @tr("Export {} selected to", root.marked-count) : @tr("Export to");
+                icon: @image-url("../icons/menu/export.svg");
                 if root.offer-textures: MenuItem {
                     title: @tr("Textures as PNG…");
                     icon: @image-url("../icons/menu/image.svg");
@@ -628,77 +659,83 @@ component FileItem inherits Rectangle {
                     icon: @image-url("../icons/menu/export.svg");
                     activated => { root.action("extract-as:glb"); }
                 }
+                if root.offer-audio: MenuItem {
+                    title: @tr("Audio as WAV…");
+                    icon: @image-url("../icons/menu/audio.svg");
+                    activated => { root.action("extract-as:wav"); }
+                }
+                if root.offer-openformats: MenuItem {
+                    title: @tr("Models, textures and audio as openFormats…");
+                    icon: @image-url("../icons/menu/export.svg");
+                    activated => { root.action("extract-as:openformats"); }
+                }
                 if root.offer-textures && root.offer-xml: MenuItem {
                     title: @tr("Everything that can be converted…");
                     icon: @image-url("../icons/menu/export.svg");
                     activated => { root.action("extract-as:all"); }
                 }
             }
-            if item.is-model: MenuItem {
-                title: @tr("Export glTF…");
-                icon: @image-url("../icons/menu/export.svg");
-                activated => { root.action("gltf"); }
-            }
-            if item.is-openformats: MenuItem {
-                title: @tr("Export openFormats…");
-                icon: @image-url("../icons/menu/export.svg");
-                activated => { root.action("openformats-export"); }
-            }
-            if root.texture-mode: MenuItem {
-                title: @tr("Save PNG…");
-                icon: @image-url("../icons/menu/image.svg");
-                activated => { root.action("png"); }
-            }
-            if root.archive-mode || root.texture-mode: MenuSeparator { }
-            if root.archive-mode || root.texture-mode: MenuItem {
+            if root.archive-mode || root.texture-mode || root.sound-mode || root.disk-replace || root.disk-rename: MenuSeparator { }
+            if root.archive-mode || root.texture-mode || root.sound-mode || root.disk-replace: MenuItem {
                 title: @tr("Replace…");
                 icon: @image-url("../icons/menu/replace.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("replace"); }
+            }
+            if root.sound-mode: MenuItem {
+                title: @tr("Import…");
+                icon: @image-url("../icons/menu/import.svg");
+                enabled: root.can-change;
+                activated => { root.action("import"); }
             }
             if root.archive-mode && item.can-import-openformats: MenuItem {
                 title: @tr("Import openFormats…");
                 icon: @image-url("../icons/menu/replace.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("openformats-import"); }
             }
-            if root.archive-mode: MenuItem {
+            if root.archive-mode || root.disk-rename: MenuItem {
                 title: @tr("Rename…");
                 icon: @image-url("../icons/menu/rename.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("rename"); }
             }
-            if root.archive-mode || root.texture-mode: MenuItem {
+            if root.archive-mode || root.texture-mode || root.sound-mode: MenuItem {
                 title: root.texture-mode ? @tr("Remove") : root.multi ? @tr("Delete {} items", root.marked-count) : @tr("Delete");
                 icon: @image-url("../icons/menu/trash.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("delete"); }
             }
             if item.on-disk && !root.history-mode: MenuSeparator { }
             if item.on-disk && !root.history-mode: MenuItem {
                 title: root.multi ? @tr("Move {} items to the trash", root.marked-count) : @tr("Move to trash");
                 icon: @image-url("../icons/menu/trash.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("trash"); }
             }
             if root.history-mode: MenuItem {
                 title: @tr("Uninstall package");
                 icon: @image-url("../icons/menu/trash.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("uninstall"); }
             }
             if item.can-duplicate && !root.archive-mode: MenuSeparator { }
             if item.can-duplicate: MenuItem {
                 title: @tr("Duplicate to {} folder", root.overlay-folder);
                 icon: @image-url("../icons/menu/copy.svg");
-                enabled: root.can-edit;
+                enabled: root.can-change;
                 activated => { root.action("duplicate"); }
             }
             MenuSeparator { }
             if root.wide-kind: MenuItem {
-                title: @tr("Show in folder");
+                title: @tr("Go to its folder");
                 icon: @image-url("../icons/menu/folder.svg");
                 activated => { root.action("show-in-folder"); }
+            }
+            if item.can-reveal: MenuItem {
+                title: @tr("Show in File Explorer");
+                icon: @image-url("../icons/menu/folder.svg");
+                activated => { root.action("reveal"); }
             }
             if !root.history-mode: MenuItem {
                 title: @tr("Search for this name");
@@ -773,6 +810,36 @@ component ContextBar inherits Rectangle {
             }
         }
         @children
+    }
+}
+
+// A ContextBar with more buttons than fit beside its text: the text above them, over the whole width.
+component StackedContextBar inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    background: Theme.accent-subtle;
+    border-radius: Theme.radius;
+    VerticalLayout {
+        padding: Theme.space-s;
+        padding-left: Theme.space-m;
+        spacing: Theme.space-xs;
+        Text {
+            text: root.title;
+            font-weight: 600;
+            overflow: elide;
+            color: Theme.text;
+        }
+        Text {
+            text: root.description;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+            color: Theme.text-muted;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: Theme.space-s;
+            @children
+        }
     }
 }
 
@@ -940,6 +1007,8 @@ export component AppWindow inherits Window {
     in property <float> audio-position;
     in property <string> audio-time;
     in property <bool> audio-mode-folder;
+    // Why its sounds cannot be changed: 0 they can, 1 a stream, 2 not a GTA V container.
+    in property <int> audio-locked;
     in property <bool> audio-has-prev;
     in property <bool> audio-has-next;
     in-out property <bool> audio-play-all;
@@ -974,15 +1043,6 @@ export component AppWindow inherits Window {
     in property <bool> disk-can-replace;
     in property <bool> can-undo;
     in property <string> undo-label;
-    // OpenIV package dialog
-    in-out property <bool> oiv-visible;
-    in property <string> oiv-title;
-    in property <string> oiv-subtitle;
-    in property <string> oiv-description;
-    in property <string> oiv-changes;
-    in property <string> oiv-problems;
-    in property <bool> oiv-can-install;
-    in property <bool> oiv-running;
     // Journal / history view
     in property <bool> history-mode;
     in property <string> history-group;
@@ -996,6 +1056,12 @@ export component AppWindow inherits Window {
     in property <float> preview-progress: -1;
     in property <string> preview-progress-text;
     in-out property <bool> shortcuts-visible;
+    // The guided tour on show: its id (`files` for the File Explorer), "" for none; and its step.
+    in-out property <string> tour;
+    in-out property <int> tour-index;
+    // A tour was read to its end or skipped; or no tour is to start on its own any more.
+    callback tour-done(string);
+    callback tour-all-off();
     // Legend dialog (Help → Legend…): marks, Info words, icons and file types.
     // About dialog: version, licence notice, credits (NOTICE.md sections:
     // key = title, value = text) and the third-party crates.
@@ -1023,6 +1089,15 @@ export component AppWindow inherits Window {
     in property <bool> busy;
     // The running task stops when asked (extraction, plugin runs); others finish.
     in property <bool> cancellable;
+    // Something is loading in the background that the window waits for (a model, an export, a search):
+    // the status bar shows a spinner.
+    in property <bool> loading;
+    // A file being opened in a window of its own that no row on show stands for ("": none): its row would say so.
+    in property <string> opening-file;
+    // A folder or archive that no row on show stands for is being opened in the file list ("" for the game folder
+    // itself).
+    in property <bool> opening;
+    in property <string> opening-place;
     in property <bool> can-extract;
 
     // Setup overlay
@@ -1053,7 +1128,9 @@ export component AppWindow inherits Window {
     in property <bool> marked-textures;
     in property <bool> marked-xml;
     in property <bool> marked-models;
-    // "Extract as": `png`, `dds`, `xml` or `all`.
+    in property <bool> marked-audio;
+    in property <bool> marked-openformats;
+    // "Export to": `png`, `dds`, `xml`, `glb`, `wav` or `all`.
     callback extract-as(string);
     callback file-open(int);
     callback row-action(int, string);
@@ -1064,6 +1141,8 @@ export component AppWindow inherits Window {
     // file manager for a folder on disk.
     in property <bool> folder-can-refresh;
     in property <bool> folder-on-disk;
+    // … and "Show in File Explorer": the folder on disk, or the archive on disk it is in.
+    in property <bool> folder-can-reveal;
     callback sort-by(int);
     callback filter-edited(string);
     callback search(string);
@@ -1071,7 +1150,6 @@ export component AppWindow inherits Window {
     callback show-changes();
     callback language-picked(int);
     callback extract-selected();
-    callback save-png();
     callback model-orbit(length, length);
     callback model-zoom(float);
     callback model-axis(int);
@@ -1135,7 +1213,6 @@ export component AppWindow inherits Window {
     callback install-oiv();
     // Shows the game folder in the system's file manager.
     callback open-game-folder();
-    callback oiv-confirm();
     callback show-history();
 
     // Navigation bar: the area shown (see `Sections`) and whether the bar is folded.
@@ -1146,6 +1223,35 @@ export component AppWindow inherits Window {
     // Asset explorer: whether the open game has catalogues, and the games that do ("GTA V")
     in property <bool> assets-available;
     in property <string> asset-games;
+    // The open game's short name (`Source::key`, "gta5"), empty without catalogues.
+    in property <string> asset-game;
+    // Titles of the two tables in the details: the game's own names for where they come
+    // from. Another game gets a branch of its own before the last line, GTA V's.
+    pure function asset-meta-title() -> string {
+        if (root.asset-game == "gta4") {
+            return root.section == Sections.weapons ? @tr("Weapon definition (WeaponInfo.xml)")
+                : root.section == Sections.peds ? @tr("Ped definition (peds.ide)")
+                : root.section == Sections.props ? @tr("Object definition (.ide)") : @tr("Vehicle definition (vehicles.ide)");
+        }
+        if (root.asset-game == "gta6") {
+            return root.section == Sections.weapons ? @tr("Weapon definition (.#mt)")
+                : root.section == Sections.peds ? @tr("Ped definition (metapeds.#mt)")
+                : root.section == Sections.props ? @tr("Archetype (.#typ)") : @tr("Vehicle definition (.#mt)");
+        }
+        root.section == Sections.weapons ? @tr("Weapon definition (weapons.meta)")
+            : root.section == Sections.peds ? @tr("Ped definition (peds.meta)")
+            : root.section == Sections.props ? @tr("Archetype (.ytyp)") : @tr("Vehicle definition (vehicles.meta)")
+    }
+    pure function asset-extra-title() -> string {
+        if (root.asset-game == "gta4") {
+            return root.section == Sections.weapons ? @tr("Model (default.ide)")
+                : root.section == Sections.peds ? @tr("Models per body part (pedVariations.dat)") : @tr("Handling (handling.dat)");
+        }
+        if (root.asset-game == "gta6") {
+            return root.section == Sections.weapons ? @tr("Parts by slot") : @tr("Handling (vehiclehandling.#mt)");
+        }
+        root.section == Sections.weapons ? @tr("Components") : @tr("Handling (handling.meta)")
+    }
     in property <[AssetCard]> asset-cards;
     in property <int> asset-total;
     in property <[AssetChip]> asset-chips;
@@ -1189,7 +1295,16 @@ export component AppWindow inherits Window {
     in property <int> asset-changed-pictures;
     callback asset-render-again();
     callback asset-render-changed();
+    // The game's picture pack (see `pack-state` in assets.slint).
+    in property <int> asset-pack-state;
+    in property <int> asset-pack-percent;
+    in property <string> asset-pack-error;
+    in property <string> asset-pack-source;
+    callback asset-pack-download();
+    callback asset-pack-decline();
+    callback asset-pack-dismiss();
     callback uninstall-group();
+    in-out property <bool> uninstall-asked;
     callback prompt-accepted(string);
     callback texture-replace();
     // Import a natives.json for script disassembly.
@@ -1210,6 +1325,7 @@ export component AppWindow inherits Window {
     callback about-open-source();
     // Opens the Fluxer community in the browser.
     callback join-community();
+    callback open-modding-guide();
     callback texture-add();
     callback texture-remove();
     callback cancel-task();
@@ -1253,6 +1369,11 @@ export component AppWindow inherits Window {
     callback open-asi-window();
     // A hint above the file list when an ASI loader is there but Proton does
     // not load it (empty: hidden), with the fix and a way to dismiss it.
+    // The package installed last (empty: no notice).
+    in-out property <string> installed-notice;
+    // Dropping from other programs does not arrive on Wayland.
+    in property <bool> drop-hint;
+    callback drop-hint-dismiss();
     in property <string> asi-hint;
     callback asi-hint-fix();
     callback asi-hint-dismiss();
@@ -1272,6 +1393,15 @@ export component AppWindow inherits Window {
     callback update-dismiss();
     // Settings → Behaviour: the check at start, pre-releases, checking now.
     in-out property <bool> update-check: true;
+    // Tours start on their own the first time their view opens (saved as `tours_off`, inverted);
+    // showing them all again forgets which were seen.
+    in-out property <bool> tours-auto: true;
+    callback tours-auto-changed(bool);
+    callback tours-reset();
+    // Every tour, to start or to show again by itself (Settings → Behaviour → Tours).
+    in property <[TourRow]> tour-rows;
+    callback tour-start(string);
+    callback tour-reset(string);
     in-out property <bool> update-prereleases;
     in property <string> update-version;
     in property <string> update-status;
@@ -1368,18 +1498,24 @@ export component AppWindow inherits Window {
         root.preview-visible-changed(root.preview-visible);
     }
     property <bool> has-selection: root.file-selected >= 0;
+    // The selected row can be copied into the overlay folder.
+    property <bool> can-duplicate: root.file-selected >= 0 && root.file-selected < root.files.length && root.files[max(0, root.file-selected)].can-duplicate;
     property <bool> can-view: (root.model-mode || (root.has-image && root.image-viewable)) && !root.audio-mode;
     property <bool> can-edit: root.edit-mode && !root.busy && !root.textures-locked;
     // The edit actions are offered while editing is locked too: they ask to unlock it first (see `editing`).
     property <bool> can-change: !root.busy && !root.textures-locked;
     property <bool> can-new-folder: root.archive-mode || root.folder-on-disk;
-    property <bool> can-import: root.archive-mode || root.texture-mode || root.folder-on-disk;
-    property <bool> can-replace: (root.archive-mode && root.entry-selected) || (root.texture-mode && root.texture-selected) || root.disk-can-replace;
+    property <bool> can-import: root.archive-mode || root.texture-mode || root.can-edit-sounds || root.folder-on-disk;
+    // The sounds of the opened audio container can be changed.
+    property <bool> can-edit-sounds: root.audio-mode-folder && root.audio-locked == 0;
+    // A sound can be given new audio: also in a stream (audio-locked 3), whose channels cannot be added or deleted.
+    property <bool> can-replace-sounds: root.audio-mode-folder && (root.audio-locked == 0 || root.audio-locked == 3);
+    property <bool> can-replace: (root.can-replace-sounds && root.has-selection) || (root.archive-mode && root.entry-selected) || (root.texture-mode && root.texture-selected) || root.disk-can-replace;
     property <bool> can-rename: (root.archive-mode && root.entry-selected) || root.disk-can-rename;
     // Rows on disk are selected: Delete moves them to the trash.
     property <bool> can-trash: root.folder-on-disk && (root.file-selected >= 0 || root.marked-count > 0);
     // Something can be deleted (archive entries, a texture) or moved to the trash.
-    property <bool> can-delete: (root.archive-mode && (root.entry-selected || root.marked-count > 0)) || (root.texture-mode && root.texture-selected) || root.can-trash;
+    property <bool> can-delete: (root.can-edit-sounds && (root.has-selection || root.marked-count > 0)) || (root.archive-mode && (root.entry-selected || root.marked-count > 0)) || (root.texture-mode && root.texture-selected) || root.can-trash;
     // The open texture list belongs to a particle dictionary and cannot be changed.
     in property <bool> textures-locked;
     // The open texture list is a Red Dead Redemption 2 dictionary (read-only).
@@ -1426,13 +1562,72 @@ export component AppWindow inherits Window {
         root.reveal-row(i);
     }
 
+    // Selects row `i` and scrolls it to about the middle: for a place the user was brought to, such as a search hit.
+    public function jump-to-row(i: int) {
+        root.file-select(i);
+        root.reveal-row(i);
+        root.reveal-centered = i >= 0;
+    }
+
+    // The row being brought into view (-1: none), and the line of the shown view it is in.
+    property <int> reveal-target: -1;
+    property <int> reveal-line: -1;
+    property <bool> reveal-centered;
+    // Whether the line exists (a ListView only has the lines on show), and how many more times to look.
+    property <bool> reveal-seen;
+    property <int> reveal-tries;
+
+    // Scrolling right away goes by what the list was before: a bar that appears above it with the new folder makes
+    // it lower only with the next layout, and a ListView estimates where lines of different heights (headings and
+    // tiles) are. So the line's real place is looked at afterwards, and the rest of the way scrolled.
+    Timer {
+        interval: 16ms;
+        running: root.reveal-target >= 0;
+        triggered => { root.reveal-step(); }
+    }
+
+    function reveal-step() {
+        root.reveal-tries -= 1;
+        if (root.reveal-tries < 0 || root.reveal-target >= root.files.length) {
+            root.reveal-target = -1;
+            root.reveal-line = -1;
+            return;
+        }
+        root.reveal-line = root.view-mode == 0 ? root.list-line-of(root.reveal-target) : root.tile-line-of(root.reveal-target);
+        // Not there yet: to where the ListView takes the line to be. The line does the rest (see `reveal-from`).
+        if (!root.reveal-seen && Math.mod(root.reveal-tries, 3) == 0) {
+            if (root.view-mode == 0) {
+                list.content-y = min(0px, list.visible-height / 2 - root.reveal-line * Theme.row-height);
+            } else if (root.tile-lines.length > 0) {
+                grid.content-y = min(0px, grid.visible-height / 2 - root.reveal-line * (grid.content-height / root.tile-lines.length));
+            }
+        }
+    }
+
+    // The wanted line exists and is `top` below the top of its list: how far the list still has to scroll.
+    function reveal-from(top: length, line-height: length, visible-height: length) -> length {
+        root.reveal-seen = true;
+        let distance = root.reveal-centered ? (visible-height - line-height) / 2 - top
+            : top < 0px ? -top : min(0px, visible-height - top - line-height);
+        // In place: only a few more looks, in case the list is still laid out anew.
+        if (abs(distance) < 1px) {
+            root.reveal-tries = min(root.reveal-tries, 3);
+        }
+        return distance;
+    }
+
     // Scrolls the file list just enough to show row `i`.
     function reveal-row(i: int) {
+        root.reveal-target = i;
+        root.reveal-line = -1;
+        root.reveal-seen = false;
+        root.reveal-tries = 12;
+        root.reveal-centered = false;
         if (i < 0) {
             return;
         }
+        // Tiles and headings differ in height, so their place is not known before the line is looked at.
         if (root.view-mode != 0) {
-            root.reveal-tile(i);
             return;
         }
         // One row of context stays visible above and below the selection.
@@ -1441,22 +1636,6 @@ export component AppWindow inherits Window {
             list.content-y = -max(0, n - 1) * Theme.row-height;
         } else if ((n + 2) * Theme.row-height > list.visible-height - list.content-y) {
             list.content-y = min(0, list.visible-height - min(n + 2, root.list-lines.length) * Theme.row-height);
-        }
-    }
-
-    // The same for the icon view: scrolls to the line of tile `i`.
-    function reveal-tile(i: int) {
-        let line = root.tile-line-of(i);
-        if (line < 0 || line >= root.tile-lines.length) {
-            return;
-        }
-        // Headings are as high as a row of the list, the other lines as high as a tile.
-        let headers = root.tile-lines[line].headers-before;
-        let top = headers * Theme.row-height + (line - headers) * root.tile-height;
-        if (top < -grid.content-y) {
-            grid.content-y = -top;
-        } else if (top + root.tile-height > grid.visible-height - grid.content-y) {
-            grid.content-y = min(0, grid.visible-height - top - root.tile-height);
         }
     }
 
@@ -1484,7 +1663,9 @@ export component AppWindow inherits Window {
 
     // Selections made by the app (opening a path, Back, sorting, …) are kept in view too.
     changed file-selected => {
-        root.reveal-row(root.file-selected);
+        if (root.reveal-target != root.file-selected) {
+            root.reveal-row(root.file-selected);
+        }
     }
 
     function move-selection(delta: int) {
@@ -1519,6 +1700,18 @@ export component AppWindow inherits Window {
         }
     }
 
+    // An entry of a row's context menu: the ones that change something ask to unlock editing first.
+    function row-menu-action(i: int, a: string) {
+        if ((a == "replace" || a == "import" || a == "openformats-import" || a == "rename" || a == "delete" || a == "trash" || a == "uninstall" || a == "duplicate") && !root.editing()) {
+            return;
+        }
+        if (a == "uninstall") {
+            root.uninstall-asked = true;
+        } else {
+            root.row-action(i, a);
+        }
+    }
+
     function rename-action() {
         if (root.can-rename && root.editing()) {
             root.archive-rename();
@@ -1532,10 +1725,11 @@ export component AppWindow inherits Window {
     }
 
     function delete-selected() {
-        if (!root.editing()) {
+        // The bar above the sounds says why these cannot be changed.
+        if ((root.audio-mode-folder && !root.can-edit-sounds) || !root.editing()) {
             return;
         }
-        if (root.archive-mode && (root.entry-selected || root.marked-count > 0)) {
+        if ((root.archive-mode && (root.entry-selected || root.marked-count > 0)) || (root.can-edit-sounds && root.can-delete)) {
             root.archive-delete();
         } else if (root.texture-mode && root.texture-selected) {
             root.texture-remove();
@@ -1548,7 +1742,7 @@ export component AppWindow inherits Window {
         if (!root.can-replace || !root.editing()) {
             return;
         }
-        if ((root.archive-mode && root.entry-selected) || root.disk-can-replace) {
+        if ((root.archive-mode && root.entry-selected) || root.can-replace-sounds || root.disk-can-replace) {
             root.archive-replace();
         } else if (root.texture-mode && root.texture-selected) {
             root.texture-replace();
@@ -1597,7 +1791,7 @@ export component AppWindow inherits Window {
                 activated => { root.extract-selected(); }
             }
             Menu {
-                title: @tr("Extract as");
+                title: @tr("Export to");
                 MenuItem {
                     title: @tr("Textures as PNG…");
                     icon: @image-url("../icons/menu/image.svg");
@@ -1623,6 +1817,18 @@ export component AppWindow inherits Window {
                     activated => { root.extract-as("glb"); }
                 }
                 MenuItem {
+                    title: @tr("Audio as WAV…");
+                    icon: @image-url("../icons/menu/audio.svg");
+                    enabled: root.can-extract && !root.busy;
+                    activated => { root.extract-as("wav"); }
+                }
+                MenuItem {
+                    title: @tr("Models, textures and audio as openFormats…");
+                    icon: @image-url("../icons/menu/export.svg");
+                    enabled: root.can-extract && !root.busy;
+                    activated => { root.extract-as("openformats"); }
+                }
+                MenuItem {
                     title: @tr("Everything that can be converted…");
                     icon: @image-url("../icons/menu/export.svg");
                     enabled: root.can-extract && !root.busy;
@@ -1630,16 +1836,22 @@ export component AppWindow inherits Window {
                 }
             }
             MenuItem {
-                title: @tr("Export glTF…");
+                title: @tr("Export to glTF…");
                 icon: @image-url("../icons/menu/export.svg");
                 enabled: root.model-mode && !root.busy;
                 activated => { root.export-gltf(); }
             }
             MenuItem {
-                title: @tr("Save PNG…");
+                title: @tr("Export to PNG…");
                 icon: @image-url("../icons/menu/image.svg");
                 enabled: root.texture-mode && !root.busy;
-                activated => { root.save-png(); }
+                activated => { root.extract-as("png"); }
+            }
+            MenuItem {
+                title: @tr("Export to DDS…");
+                icon: @image-url("../icons/menu/image.svg");
+                enabled: root.texture-mode && !root.busy;
+                activated => { root.extract-as("dds"); }
             }
             MenuSeparator { }
             MenuItem {
@@ -1712,6 +1924,13 @@ export component AppWindow inherits Window {
                 enabled: root.can-delete && root.can-change;
                 activated => { root.delete-selected(); }
             }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Duplicate to {} folder", root.overlay-folder);
+                icon: @image-url("../icons/menu/copy.svg");
+                enabled: root.can-duplicate && root.can-change;
+                activated => { root.row-menu-action(root.file-selected, "duplicate"); }
+            }
         }
         Menu {
             title: @tr("View");
@@ -1724,7 +1943,7 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
-                title: @tr("Show mods overlay");
+                title: @tr("Preview with mods");
                 icon: root.mods-overlay ? @image-url("../icons/menu/check.svg") : @image-url("");
                 enabled: root.mods-available;
                 activated => {
@@ -1733,7 +1952,7 @@ export component AppWindow inherits Window {
                 }
             }
             MenuItem {
-                title: @tr("All mod changes");
+                title: @tr("Compare mods");
                 enabled: root.mods-available;
                 activated => { root.show-changes(); }
             }
@@ -1950,6 +2169,32 @@ export component AppWindow inherits Window {
         Menu {
             title: @tr("Mods");
             MenuItem {
+                title: @tr("Preview with mods");
+                icon: root.mods-overlay ? @image-url("../icons/menu/check.svg") : @image-url("");
+                enabled: root.mods-available;
+                activated => {
+                    root.mods-overlay = !root.mods-overlay;
+                    root.overlay-toggled(root.mods-overlay);
+                }
+            }
+            MenuItem {
+                title: @tr("Compare mods");
+                enabled: root.mods-available;
+                activated => { root.show-changes(); }
+            }
+            MenuItem {
+                title: @tr("History");
+                icon: @image-url("../icons/menu/history.svg");
+                activated => { root.show-history(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("New DLC pack…");
+                icon: @image-url("../icons/menu/package.svg");
+                enabled: !root.busy;
+                activated => { root.dlc-pack-new(); }
+            }
+            MenuItem {
                 title: @tr("Install package (.oiv)…");
                 icon: @image-url("../icons/menu/package.svg");
                 enabled: !root.busy;
@@ -1993,9 +2238,21 @@ export component AppWindow inherits Window {
         Menu {
             title: @tr("Help");
             MenuItem {
+                title: @tr("Tour of this view");
+                enabled: root.section == Sections.files || root.section >= Sections.vehicles;
+                activated => {
+                    root.tour-index = 0;
+                    root.tour = root.section == Sections.files ? "files" : "assets";
+                }
+            }
+            MenuItem {
                 title: @tr("Keyboard shortcuts");
                 shortcut: @keys(F1);
                 activated => { root.shortcuts-visible = true; }
+            }
+            MenuItem {
+                title: @tr("Modding guide…");
+                activated => { root.open-modding-guide(); }
             }
             MenuItem {
                 title: @tr("Legend…");
@@ -2031,7 +2288,7 @@ export component AppWindow inherits Window {
     }
 
     HorizontalLayout {
-        SideNav {
+        tour-nav := SideNav {
             section <=> root.section;
             collapsed <=> root.nav-collapsed;
             has-world-map: root.has-world-map;
@@ -2085,7 +2342,7 @@ export component AppWindow inherits Window {
                         }
                     }
                     // Breadcrumbs; click the free space (or Ctrl+L) to type a path.
-                    Rectangle {
+                    tour-address := Rectangle {
                         horizontal-stretch: 1;
                         min-height: 32px;
                         if root.address-editing: FocusScope {
@@ -2170,7 +2427,7 @@ export component AppWindow inherits Window {
                             }
                         }
                     }
-                    IconButton {
+                    tour-search := IconButton {
                         y: (parent.height - self.height) / 2;
                         icon: @image-url("../icons/search.svg");
                         tint: root.search-shown != "" ? Theme.accent : Theme.text;
@@ -2178,7 +2435,7 @@ export component AppWindow inherits Window {
                         clicked => { root.search-requested(root.search-shown); }
                     }
                     VSeparator { }
-                    AccentButton {
+                    tour-edit := AccentButton {
                         text: !root.edit-mode ? @tr("Read-only") : root.write-in-game ? @tr("Editing game files") : @tr("Editing");
                         icon: root.edit-mode ? @image-url("../icons/unlock.svg") : @image-url("../icons/lock.svg");
                         checkable: true;
@@ -2195,7 +2452,7 @@ export component AppWindow inherits Window {
             }
 
             // Action bar: what the Edit menu offers for the folder and the selection, as icons.
-            Rectangle {
+            tour-actions := Rectangle {
                 background: Theme.surface;
                 HorizontalLayout {
                     padding: 2px;
@@ -2261,36 +2518,21 @@ export component AppWindow inherits Window {
                         enabled: root.can-undo && root.can-change;
                         clicked => { root.undo-action(); }
                     }
-                    VSeparator { }
-                    IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("../icons/chevron-right.svg");
-                        label: @tr("Fold all groups");
-                        enabled: root.file-groups.length > 0;
-                        clicked => { root.groups-fold(true); }
-                    }
-                    IconButton {
-                        y: (parent.height - self.height) / 2;
-                        icon: @image-url("../icons/chevron-down.svg");
-                        label: @tr("Show all groups");
-                        enabled: root.file-groups.length > 0;
-                        clicked => { root.groups-fold(false); }
-                    }
                     // The rest of the bar, on the right: the mods view, the history, packages and the settings.
                     Rectangle {
                         horizontal-stretch: 1;
                     }
                     if root.mods-available: AccentButton {
-                        text: @tr("Mods");
+                        text: @tr("Preview mods");
                         checkable: true;
                         checked <=> root.mods-overlay;
                         clicked => { root.overlay-toggled(self.checked); }
                         Tooltip {
-                            text: @markdown("\{@tr("Show the game as the {} folder changes it", root.overlay-folder)}");
+                            text: @markdown("\{@tr("Only changes this view: show the game with the files of the {} folder in place. The game is not changed.", root.overlay-folder)}");
                         }
                     }
                     if root.mods-available: Button {
-                        text: @tr("Changes");
+                        text: @tr("Compare mods");
                         clicked => { root.show-changes(); }
                         Tooltip {
                             text: @markdown("\{@tr("Every difference of all mods at once")}");
@@ -2336,6 +2578,62 @@ export component AppWindow inherits Window {
                 lock => { root.edit-mode = false; }
             }
 
+            if root.installed-notice != "": Rectangle {
+                background: Theme.accent-subtle;
+                accessible-role: groupbox;
+                accessible-label: @tr("Package installed");
+                HorizontalLayout {
+                    padding: Theme.space-s;
+                    padding-left: Theme.space-l;
+                    spacing: Theme.space-s;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        color: Theme.text;
+                        text: @tr("Installed “{}”. History can uninstall it again.", root.installed-notice);
+                    }
+                    Button {
+                        text: @tr("History");
+                        clicked => { root.show-history(); }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("../icons/close.svg");
+                        label: @tr("Close");
+                        clicked => { root.installed-notice = ""; }
+                    }
+                }
+            }
+
+            if root.drop-hint && root.edit-mode && !root.x11-for-drops: Rectangle {
+                background: Theme.accent-subtle;
+                accessible-role: groupbox;
+                accessible-label: @tr("Drag and drop");
+                HorizontalLayout {
+                    padding: Theme.space-s;
+                    padding-left: Theme.space-l;
+                    spacing: Theme.space-s;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        color: Theme.text;
+                        text: @tr("On Wayland, files cannot be dragged in from other programs. Use “Import files…”, or open the window on X11 (Settings).");
+                    }
+                    Button {
+                        text: @tr("Settings");
+                        clicked => { root.open-settings(); }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        icon: @image-url("../icons/close.svg");
+                        label: @tr("Dismiss");
+                        clicked => { root.drop-hint-dismiss(); }
+                    }
+                }
+            }
+
             if root.mod-loader-hint != "": Rectangle {
                 background: Theme.accent-subtle;
                 accessible-role: groupbox;
@@ -2363,7 +2661,13 @@ export component AppWindow inherits Window {
                         AccentButton {
                             text: root.mod-loader-busy ? @tr("Downloading…") : @tr("Download and install");
                             enabled: !root.mod-loader-busy;
-                            clicked => { root.mod-loader-install(); }
+                            clicked => {
+                                if (!root.edit-mode) {
+                                    root.unlock-visible = true;
+                                } else {
+                                    root.mod-loader-install();
+                                }
+                            }
                         }
                     }
                     IconButton {
@@ -2399,7 +2703,13 @@ export component AppWindow inherits Window {
                     }
                     AccentButton {
                         text: @tr("Let Proton load it");
-                        clicked => { root.asi-hint-fix(); }
+                        clicked => {
+                            if (!root.edit-mode) {
+                                root.unlock-visible = true;
+                            } else {
+                                root.asi-hint-fix();
+                            }
+                        }
                     }
                     Button {
                         text: @tr("ASI mods…");
@@ -2464,12 +2774,16 @@ export component AppWindow inherits Window {
                                 item: row;
                                 selected: i == root.tree-selected;
                                 duplicable: root.tree-duplicate;
-                                can-edit: root.can-edit;
+                                can-change: root.can-change;
                                 overlay-folder: root.overlay-folder;
                                 favourite-recent: root.favourite-recent;
                                 toggle => { root.tree-toggle(i); }
                                 activate => { root.tree-activate(i); }
-                                action(a) => { root.tree-action(i, a); }
+                                action(a) => {
+                                    if (a != "duplicate" || root.editing()) {
+                                        root.tree-action(i, a);
+                                    }
+                                }
                             }
                         }
                     }
@@ -2504,7 +2818,23 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.filter == "" ? @tr("{} items", root.total-count) : @tr("{} of {} items", root.files.length, root.total-count);
                                 font-size: Theme.font-small;
+                                overflow: elide;
                                 color: Theme.text-muted;
+                            }
+                        }
+                        if root.file-groups.length > 0: HorizontalLayout {
+                            spacing: 2px;
+                            IconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("../icons/chevron-right.svg");
+                                label: @tr("Fold all groups");
+                                clicked => { root.groups-fold(true); }
+                            }
+                            IconButton {
+                                y: (parent.height - self.height) / 2;
+                                icon: @image-url("../icons/chevron-down.svg");
+                                label: @tr("Show all groups");
+                                clicked => { root.groups-fold(false); }
                             }
                         }
                         if !root.filter-open && root.filter == "": IconButton {
@@ -2514,7 +2844,10 @@ export component AppWindow inherits Window {
                             clicked => { root.open-filter(); }
                         }
                         if root.filter-open || root.filter != "": Rectangle {
-                            width: 220px;
+                            // Gives way in a narrow window, so the list does not push the preview out.
+                            min-width: 110px;
+                            preferred-width: 220px;
+                            max-width: 220px;
                             min-height: 32px;
                             FocusScope {
                                 KeyBinding {
@@ -2592,7 +2925,7 @@ export component AppWindow inherits Window {
                             clicked => { root.unlock-visible = true; }
                         }
                         title: @tr("History");
-                        description: @tr("Changes made to the {} folder, newest first. Everything can be undone.", root.overlay-folder);
+                        description: @tr("Changes made to the {} folder, newest first. Everything listed can be undone.", root.overlay-folder);
                         Button {
                             text: @tr("Undo newest");
                             icon: @image-url("../icons/undo.svg");
@@ -2605,7 +2938,7 @@ export component AppWindow inherits Window {
                             icon: @image-url("../icons/remove.svg");
                             primary: root.history-group != "";
                             enabled: root.history-group != "" && root.can-edit;
-                            clicked => { root.uninstall-group(); }
+                            clicked => { root.uninstall-asked = true; }
                         }
                     }
                     if root.archive-mode: ContextBar {
@@ -2621,6 +2954,13 @@ export component AppWindow inherits Window {
                             colorize-icon: true;
                             clicked => { root.unlock-visible = true; }
                         }
+                        if root.can-duplicate: Button {
+                            text: @tr("Duplicate to {} folder", root.overlay-folder);
+                            icon: @image-url("../icons/copy.svg");
+                            colorize-icon: true;
+                            enabled: root.can-change;
+                            clicked => { root.row-menu-action(root.file-selected, "duplicate"); }
+                        }
                         if root.edit-mode: AccentButton {
                             text: @tr("Import…");
                             icon: @image-url("../icons/import.svg");
@@ -2631,12 +2971,9 @@ export component AppWindow inherits Window {
                     if root.texture-mode && root.textures-locked: ContextBar {
                         title: root.textures-game != "" ? @tr("{} textures", root.textures-game) : @tr("Particle textures");
                         description: root.textures-game != "" ? @tr("View and extract them as DDS or PNG (changing them is not supported yet).") : @tr("The textures inside a particle dictionary: view and extract them (changing them is not supported yet).");
-                        Button {
-                            text: @tr("Save PNG…");
-                            icon: @image-url("../icons/image.svg");
-                            colorize-icon: true;
+                        TextureExport {
                             enabled: !root.busy;
-                            clicked => { root.save-png(); }
+                            export(format) => { root.extract-as(format); }
                         }
                     }
                     if root.texture-mode && !root.textures-locked: ContextBar {
@@ -2646,12 +2983,9 @@ export component AppWindow inherits Window {
                             : root.write-in-game ? @tr("Changes go into this game file; its original is kept and can be restored in History.")
                             : @tr("Changes are copied to the {} folder; the game file stays untouched.", root.overlay-folder);
                         background: root.edit-mode && !root.in-mods ? Theme.warning.with-alpha(0.14) : Theme.accent-subtle;
-                        Button {
-                            text: @tr("Save PNG…");
-                            icon: @image-url("../icons/image.svg");
-                            colorize-icon: true;
+                        TextureExport {
                             enabled: !root.busy;
-                            clicked => { root.save-png(); }
+                            export(format) => { root.extract-as(format); }
                         }
                         if !root.edit-mode: Button {
                             text: @tr("Unlock editing…");
@@ -2666,15 +3000,39 @@ export component AppWindow inherits Window {
                             clicked => { root.texture-add(); }
                         }
                     }
-                    if root.audio-mode-folder: ContextBar {
+                    if root.audio-mode-folder: StackedContextBar {
                         title: @tr("Audio container");
-                        description: @tr("Double-click a sound to play it. Extract… saves WAV files.");
+                        description: root.audio-locked == 1 ? @tr("Streamed audio (music, radio, cutscenes) can be played and saved, but not changed yet.")
+                            : root.audio-locked == 2 ? @tr("The sounds can be played and saved. Only those of GTA V can be changed.")
+                            : root.audio-locked == 3 && !root.edit-mode ? @tr("Streamed audio. Unlock editing to replace a channel.")
+                            : root.audio-locked == 3 ? @tr("Select a channel and use Replace… (a WAV that is not longer; other sample rates are converted). Channels cannot be added or deleted.")
+                            : !root.edit-mode ? @tr("Read-only. Unlock editing to change the sounds.")
+                            : @tr("Drag WAV files or an .oac here to replace sounds.");
                         Button {
                             text: @tr("Save all as WAV…");
                             icon: @image-url("../icons/extract.svg");
                             colorize-icon: true;
                             enabled: !root.busy;
                             clicked => { root.extract-selected(); }
+                        }
+                        if (root.audio-locked == 0 || root.audio-locked == 3) && !root.edit-mode: Button {
+                            text: @tr("Unlock editing…");
+                            icon: @image-url("../icons/unlock.svg");
+                            colorize-icon: true;
+                            clicked => { root.unlock-visible = true; }
+                        }
+                        if (root.audio-locked == 0 || root.audio-locked == 3) && root.edit-mode: Button {
+                            text: @tr("Replace…");
+                            icon: @image-url("../icons/replace.svg");
+                            colorize-icon: true;
+                            enabled: root.can-replace && root.can-edit;
+                            clicked => { root.replace-selected(); }
+                        }
+                        if root.audio-locked == 0 && root.edit-mode: AccentButton {
+                            text: @tr("Import…");
+                            icon: @image-url("../icons/import.svg");
+                            enabled: root.can-edit;
+                            clicked => { root.import-action(); }
                         }
                     }
                     if root.search-mode: ContextBar {
@@ -2848,13 +3206,13 @@ export component AppWindow inherits Window {
                                                 enabled: root.can-change;
                                                 activated => { root.new-folder-action(); }
                                             }
-                                            if root.can-import: MenuItem {
+                                            if root.can-import || root.audio-mode-folder: MenuItem {
                                                 title: root.texture-mode ? @tr("Add texture…") : @tr("Import files…");
                                                 icon: @image-url("../icons/menu/import.svg");
-                                                enabled: root.can-change;
+                                                enabled: root.can-import && root.can-change;
                                                 activated => { root.import-action(); }
                                             }
-                                            if root.can-import: MenuSeparator { }
+                                            if root.can-import || root.audio-mode-folder: MenuSeparator { }
                                             MenuItem {
                                                 title: @tr("Select all");
                                                 icon: @image-url("../icons/menu/check.svg");
@@ -2866,9 +3224,9 @@ export component AppWindow inherits Window {
                                                 icon: @image-url("../icons/menu/repeat.svg");
                                                 activated => { root.folder-action("refresh"); }
                                             }
-                                            if root.folder-on-disk: MenuSeparator { }
-                                            if root.folder-on-disk: MenuItem {
-                                                title: @tr("Show in file manager");
+                                            if root.folder-can-reveal: MenuSeparator { }
+                                            if root.folder-can-reveal: MenuItem {
+                                                title: @tr("Show in File Explorer");
                                                 icon: @image-url("../icons/menu/folder.svg");
                                                 activated => { root.folder-action("reveal"); }
                                             }
@@ -2876,8 +3234,13 @@ export component AppWindow inherits Window {
                                     }
                                     list := ListView {
                                         visible: root.view-mode == 0;
-                                        for line in root.list-lines: Rectangle {
+                                        for line[n] in root.list-lines: list-row := Rectangle {
                                             height: Theme.row-height;
+                                            if n == root.reveal-line && root.view-mode == 0: RevealProbe {
+                                                found => {
+                                                    list.content-y = min(0px, list.content-y + root.reveal-from(list-row.absolute-position.y - list.absolute-position.y, list-row.height, list.visible-height));
+                                                }
+                                            }
                                             property <int> i: line.row;
                                             property <FileRow> file: root.files[max(0, line.row)];
                                             if line.header >= 0: GroupHeader {
@@ -2898,11 +3261,16 @@ export component AppWindow inherits Window {
                                             marked-textures: root.marked-textures;
                                             marked-xml: root.marked-xml;
                                             marked-models: root.marked-models;
+                                            marked-audio: root.marked-audio;
+                                            marked-openformats: root.marked-openformats;
                                             focused: list-scope.has-focus;
                                             archive-mode: root.archive-mode;
                                             texture-mode: root.texture-mode;
+                                            sound-mode: root.audio-mode-folder;
                                             history-mode: root.history-mode;
-                                            can-edit: root.can-edit;
+                                            can-change: root.can-change && (!root.audio-mode-folder || root.can-replace-sounds);
+                                            disk-replace: root.disk-can-replace;
+                                            disk-rename: root.disk-can-rename;
                                             overlay-folder: root.overlay-folder;
                                             favourite-recent: root.favourite-recent;
                                             select => {
@@ -2916,7 +3284,7 @@ export component AppWindow inherits Window {
                                             open => { root.file-open(i); }
                                             action(a) => {
                                                 list-scope.focus();
-                                                root.row-action(i, a);
+                                                root.row-menu-action(i, a);
                                             }
                                             }
                                         }
@@ -2924,8 +3292,13 @@ export component AppWindow inherits Window {
                                     // Icon view: lines of tiles (a ListView, so only the visible lines exist).
                                     grid := ListView {
                                         visible: root.view-mode != 0;
-                                        for line in root.tile-lines: Rectangle {
+                                        for line[n] in root.tile-lines: tile-row := Rectangle {
                                             height: line.header >= 0 ? Theme.row-height : root.tile-height;
+                                            if n == root.reveal-line && root.view-mode != 0: RevealProbe {
+                                                found => {
+                                                    grid.content-y = min(0px, grid.content-y + root.reveal-from(tile-row.absolute-position.y - grid.absolute-position.y, tile-row.height, grid.visible-height));
+                                                }
+                                            }
                                             if line.header >= 0: GroupHeader {
                                                 width: 100%;
                                                 group: root.file-groups[line.header];
@@ -2950,11 +3323,16 @@ export component AppWindow inherits Window {
                                                     marked-textures: root.marked-textures;
                                                     marked-xml: root.marked-xml;
                                             marked-models: root.marked-models;
+                                            marked-audio: root.marked-audio;
+                                            marked-openformats: root.marked-openformats;
                                                     focused: list-scope.has-focus;
                                                     archive-mode: root.archive-mode;
                                                     texture-mode: root.texture-mode;
+                                                    sound-mode: root.audio-mode-folder;
                                                     history-mode: root.history-mode;
-                                                    can-edit: root.can-edit;
+                                                    can-change: root.can-change && (!root.audio-mode-folder || root.can-replace-sounds);
+                                                    disk-replace: root.disk-can-replace;
+                                                    disk-rename: root.disk-can-rename;
                                                     overlay-folder: root.overlay-folder;
                                                     favourite-recent: root.favourite-recent;
                                                     select => {
@@ -2968,7 +3346,7 @@ export component AppWindow inherits Window {
                                                     open => { root.file-open(i); }
                                                     action(a) => {
                                                         list-scope.focus();
-                                                        root.row-action(i, a);
+                                                        root.row-menu-action(i, a);
                                                     }
                                                 }
                                             }
@@ -2976,7 +3354,7 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     // Empty states
-                                    if root.files.length == 0 && root.file-groups.length == 0 && !root.busy: VerticalLayout {
+                                    if root.files.length == 0 && root.file-groups.length == 0 && !root.busy && !root.opening: VerticalLayout {
                                         alignment: center;
                                         spacing: Theme.space-xs;
                                         padding: Theme.space-xl;
@@ -3017,6 +3395,19 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                     }
+                                    // A file whose window takes a moment to open: says so whatever is selected meanwhile.
+                                    if root.opening-file != "": LoadingPill {
+                                        x: (parent.width - self.width) / 2;
+                                        y: parent.height - self.height - Theme.space-l;
+                                        max-width: parent.width - 2 * Theme.space-l;
+                                        text: @tr("Opening {}…", root.opening-file);
+                                    }
+                                    // A folder or archive that takes a moment to open (a nested archive is read first).
+                                    if root.opening: LoadingOverlay {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        text: root.opening-place == "" ? @tr("Opening the game folder…") : @tr("Opening {}…", root.opening-place);
+                                    }
                                 }
                             }
                         }
@@ -3027,8 +3418,10 @@ export component AppWindow inherits Window {
                     dragged(d) => { root.preview-width = max(280px, min(root.width / 2, root.preview-width - d)); }
                 }
 
-                // Info + preview
+                // Info + preview. It never makes the window's content taller than the window: hidden it has no
+                // width, so the path would wrap after every letter, push the status bar out and dialogs down.
                 VerticalLayout {
+                    min-height: 0px;
                     visible: root.preview-visible;
                     width: root.preview-visible ? root.preview-width : 0px;
                     padding: root.preview-visible ? Theme.space-l : 0px;
@@ -3128,32 +3521,36 @@ export component AppWindow inherits Window {
                             clicked => { root.open-model-textures(); }
                         }
                         if root.model-mode: Button {
-                            text: @tr("Export glTF…");
+                            text: @tr("Export to glTF…");
                             icon: @image-url("../icons/export.svg");
                             colorize-icon: true;
                             enabled: !root.busy;
                             clicked => { root.export-gltf(); }
                         }
-                        if root.texture-mode: Button {
-                            text: @tr("Save PNG…");
-                            icon: @image-url("../icons/image.svg");
-                            colorize-icon: true;
+                        if root.texture-mode: TextureExport {
                             enabled: !root.busy;
-                            clicked => { root.save-png(); }
+                            export(format) => { root.extract-as(format); }
                         }
                         Rectangle {
                             horizontal-stretch: 1;
                         }
                     }
 
-                    if root.audio-mode: Rectangle {
-                        height: 50px;
+                    if root.audio-mode: player-bar := Rectangle {
+                        // What the buttons take (fixed cells, see below). The time is beside them, or below them in
+                        // a narrow pane; in a very narrow one the 5-second steps go as well.
+                        property <length> buttons-width: (root.video-mode ? 182px : 284px) + 2 * Theme.space-s;
+                        property <bool> time-below: self.width < self.buttons-width + time-text.preferred-width + Theme.space-s;
+                        property <bool> five-seconds: self.width >= self.buttons-width;
+                        height: self.time-below ? 50px + time-text.preferred-height + 4px : 50px;
                         border-radius: Theme.radius-l;
                         background: Theme.card;
                         border-width: 1px;
                         border-color: Theme.card-outline;
                         // Every control sits centred in a cell spanning the row's height.
                         HorizontalLayout {
+                            y: 0;
+                            height: 50px;
                             padding-left: Theme.space-s;
                             padding-right: Theme.space-s;
                             spacing: 2px;
@@ -3168,7 +3565,7 @@ export component AppWindow inherits Window {
                                     clicked => { root.audio-step(-1); }
                                 }
                             }
-                            Rectangle {
+                            if player-bar.five-seconds: Rectangle {
                                 width: 32px;
                                 IconButton {
                                     x: (parent.width - self.width) / 2;
@@ -3207,7 +3604,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            Rectangle {
+                            if player-bar.five-seconds: Rectangle {
                                 width: 32px;
                                 IconButton {
                                     x: (parent.width - self.width) / 2;
@@ -3238,14 +3635,9 @@ export component AppWindow inherits Window {
                                     clicked => { root.audio-stop(); }
                                 }
                             }
-                            Text {
+                            // Where the time goes when it fits.
+                            time-cell := Rectangle {
                                 horizontal-stretch: 1;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                                text: root.audio-time;
-                                font-family: root.mono-font;
-                                font-size: Theme.font-small;
-                                color: Theme.text-muted;
                             }
                             if !root.video-mode: Rectangle {
                                 width: 32px;
@@ -3269,6 +3661,18 @@ export component AppWindow inherits Window {
                                     clicked => { root.audio-save-wav(); }
                                 }
                             }
+                        }
+                        time-text := Text {
+                            x: player-bar.time-below ? 0px : time-cell.x;
+                            y: player-bar.time-below ? 46px : 0px;
+                            width: player-bar.time-below ? parent.width : time-cell.width;
+                            height: player-bar.time-below ? self.preferred-height : 50px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            text: root.audio-time;
+                            font-family: root.mono-font;
+                            font-size: Theme.font-small;
+                            color: Theme.text-muted;
                         }
                     }
                     preview-area := Rectangle {
@@ -3554,12 +3958,12 @@ export component AppWindow inherits Window {
 
             // Status bar
             Rectangle {
+                height: 30px;
                 background: Theme.surface;
                 HorizontalLayout {
                     padding-left: Theme.space-m;
                     padding-right: Theme.space-m;
                     spacing: Theme.space-m;
-                    height: 30px;
                     Text {
                         text: @tr("{} items shown", root.files.length);
                         font-size: Theme.font-small;
@@ -3634,7 +4038,7 @@ export component AppWindow inherits Window {
                         clicked => { root.index-resume(); }
                     }
                     }
-                    if root.busy: Spinner {
+                    if root.busy || root.loading: Spinner {
                         width: 16px;
                         indeterminate: true;
                     }
@@ -3656,6 +4060,13 @@ export component AppWindow inherits Window {
                 create-oiv => { root.oiv-create-new(); }
                 new-dlc-pack => { root.dlc-pack-new(); }
                 open-asi => { root.open-asi-window(); }
+                overlay-folder: root.overlay-folder;
+                write-in-game: root.write-in-game;
+                show-changes => {
+                    root.section = Sections.files;
+                    root.show-changes();
+                }
+                show-history => { root.show-history(); }
                 overlay-toggled(on) => { root.overlay-toggled(on); }
             }
             if root.section >= Sections.vehicles: AssetExplorer {
@@ -3667,18 +4078,21 @@ export component AppWindow inherits Window {
                 placeholder: root.section == Sections.weapons ? @image-url("../icons/weapon.svg")
                     : root.section == Sections.peds ? @image-url("../icons/ped.svg")
                     : root.section == Sections.props ? @image-url("../icons/prop.svg") : @image-url("../icons/car.svg");
-                meta-title: root.section == Sections.weapons ? @tr("Weapon definition (weapons.meta)")
-                    : root.section == Sections.peds ? @tr("Ped definition (peds.meta)")
-                    : root.section == Sections.props ? @tr("Archetype (.ytyp)") : @tr("Vehicle definition (vehicles.meta)");
-                extra-title: root.section == Sections.weapons ? @tr("Components") : @tr("Handling (handling.meta)");
+                meta-title: root.asset-meta-title();
+                extra-title: root.asset-extra-title();
                 mono-font: root.mono-font;
                 cards: root.asset-cards;
                 total: root.asset-total;
                 chips: root.asset-chips;
                 chip-selected: root.asset-chip;
                 dlcs: root.asset-dlcs;
+                episodes: root.asset-game == "gta4";
                 dlc-selected: root.asset-dlc;
                 search <=> root.asset-search;
+                tour <=> root.tour;
+                tour-index <=> root.tour-index;
+                tour-done(id) => { root.tour-done(id); }
+                tour-all-off => { root.tour-all-off(); }
                 status: root.asset-state == 1 ? (root.section == Sections.weapons ? @tr("Reading the weapons of the game…")
                         : root.section == Sections.peds ? @tr("Reading the peds of the game…")
                         : root.section == Sections.props ? @tr("Reading the props of the game…") : @tr("Reading the vehicles of the game…"))
@@ -3721,110 +4135,43 @@ export component AppWindow inherits Window {
                 changed-pictures: root.asset-changed-pictures;
                 render-again => { root.asset-render-again(); }
                 render-changed => { root.asset-render-changed(); }
+                pack-state: root.asset-pack-state;
+                pack-percent: root.asset-pack-percent;
+                pack-error: root.asset-pack-error;
+                pack-source: root.asset-pack-source;
+                pack-download => { root.asset-pack-download(); }
+                pack-decline => { root.asset-pack-decline(); }
+                pack-dismiss => { root.asset-pack-dismiss(); }
             }
         }
     }
 
-    // OpenIV package preview
-    if root.oiv-visible: Dialog {
-        title: root.oiv-title;
-        subtitle: root.oiv-subtitle;
-        panel-width: 760px;
-        panel-height: 640px;
-        closable: !root.oiv-running;
-        close => { root.oiv-visible = false; }
-        // The package's own text can be long: as tall as it needs up to a cap, then it scrolls.
-        if root.oiv-description != "": oiv-description-view := ScrollView {
-            height: min(oiv-description-text.preferred-height, 140px);
-            content-width: self.visible-width;
-            content-height: oiv-description-text.preferred-height;
-            oiv-description-text := Text {
-                width: parent.visible-width - 12px;
-                text: root.oiv-description;
-                wrap: word-wrap;
-                color: Theme.text;
-            }
-        }
+    if root.uninstall-asked: Dialog {
+        title: @tr("Uninstall “{}”?", root.history-group);
+        panel-width: 480px;
+        fit-content: true;
+        close => { root.uninstall-asked = false; }
         Text {
-            text: @tr("Changes — written to the {} folder, can be uninstalled from History", root.overlay-folder);
-            font-weight: 600;
+            text: @tr("All changes this package made are undone.");
+            wrap: word-wrap;
             color: Theme.text;
         }
         Rectangle {
             vertical-stretch: 1;
-            background: Theme.surface-raised;
-            border-radius: Theme.radius;
-            ScrollView {
-                content-width: max(self.visible-width, changes.preferred-width + 16px);
-                content-height: max(self.visible-height, changes.preferred-height + 16px);
-                changes := Text {
-                    x: 8px;
-                    y: 8px;
-                    text: root.oiv-changes;
-                    font-family: root.mono-font;
-                    font-size: 12px * Theme.text-scale;
-                    color: Theme.text;
-                }
-            }
-        }
-        // One line per blocker or note, so a package with many of them scrolls here as well.
-        if root.oiv-problems != "": Rectangle {
-            border-radius: Theme.radius;
-            background: (root.oiv-can-install ? Theme.warning : Theme.danger).with-alpha(0.12);
-            height: min(oiv-problems-text.preferred-height + 2 * Theme.space-s, 140px);
-            oiv-problems-view := ScrollView {
-                width: parent.width;
-                height: parent.height;
-                content-width: self.visible-width;
-                content-height: oiv-problems-text.preferred-height + 2 * Theme.space-s;
-                oiv-problems-text := Text {
-                    x: Theme.space-s;
-                    y: Theme.space-s;
-                    width: parent.visible-width - 2 * Theme.space-s - 12px;
-                    text: root.oiv-problems;
-                    wrap: word-wrap;
-                    color: root.oiv-can-install ? Theme.warning : Theme.danger;
-                }
-            }
-        }
-        if !root.edit-mode: Rectangle {
-            border-radius: Theme.radius;
-            background: Theme.accent-subtle;
-            HorizontalLayout {
-                padding: Theme.space-s;
-                padding-left: Theme.space-m;
-                spacing: Theme.space-s;
-                Text {
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                    text: @tr("Installing needs edit mode.");
-                    color: Theme.text;
-                }
-                Button {
-                    text: @tr("Unlock editing…");
-                    icon: @image-url("../icons/unlock.svg");
-                    colorize-icon: true;
-                    clicked => { root.unlock-visible = true; }
-                }
-            }
         }
         HorizontalLayout {
             alignment: end;
             spacing: Theme.space-s;
-            if root.oiv-running: Spinner {
-                width: 24px;
-                indeterminate: true;
-            }
             Button {
                 text: @tr("Cancel");
-                enabled: !root.oiv-running;
-                clicked => { root.oiv-visible = false; }
+                clicked => { root.uninstall-asked = false; }
             }
             AccentButton {
-                text: @tr("Install");
-                enabled: root.oiv-can-install && !root.oiv-running && root.edit-mode;
-                clicked => { root.oiv-confirm(); }
+                text: @tr("Uninstall");
+                clicked => {
+                    root.uninstall-asked = false;
+                    root.uninstall-group();
+                }
             }
         }
     }
@@ -3834,7 +4181,7 @@ export component AppWindow inherits Window {
         title: root.drop-title;
         subtitle: root.drop-names;
         panel-width: 600px;
-        panel-height: 420px;
+        fit-content: true;
         close => { root.drop-visible = false; }
         DropTarget {
             label: @tr("Here");
@@ -4309,8 +4656,6 @@ export component AppWindow inherits Window {
         closable: false;
         panel-width: 500px;
         panel-height: 220px;
-        width: root.width;
-        height: root.height;
         HorizontalLayout {
             spacing: Theme.space-l;
             Spinner {
@@ -4349,8 +4694,6 @@ export component AppWindow inherits Window {
         can-choose: root.can-write-in-game;
         in-game: root.write-in-game;
         choose(on) => { root.write-target-changed(on); }
-        width: root.width;
-        height: root.height;
         confirm => {
             root.edit-mode = true;
             root.unlock-visible = false;
@@ -4486,7 +4829,7 @@ export component AppWindow inherits Window {
             height: 48px;
         }
         Text {
-            text: @tr("Choose the folder of your game. OpenRAGE reads the archive keys from your own copy; no keys or game files are included. GTA VI RPF9 archives open read-only in recovery view, without original names or encrypted files.");
+            text: @tr("Choose the folder of your game. OpenRAGE reads the archive keys from your own copy; no keys or game files are included. GTA VI opens read-only; its archives show their folders and names if OpenRAGE knows the build of your game.");
             wrap: word-wrap;
             color: Theme.text-muted;
         }
@@ -4685,6 +5028,115 @@ export component AppWindow inherits Window {
                     root.setup-download-magic();
                 }
             }
+        }
+    }
+
+    // While the asset lists show their tour (it lies over the page only), the navigation takes no clicks.
+    if root.tour == "assets": Rectangle {
+        x: tour-nav.x;
+        y: tour-nav.y;
+        width: tour-nav.width;
+        height: tour-nav.height;
+        background: Theme.scrim;
+        TouchArea { }
+    }
+
+    // The guided tour of the File Explorer (Help → Tour of this view; once on its own at the first start).
+    if root.tour == "files": TourOverlay {
+        index <=> root.tour-index;
+        steps: [
+            {
+                icon: @image-url("../icons/sidebar.svg"),
+                title: @tr("Areas"),
+                body: @tr("On the left you switch between the parts of OpenRAGE."),
+                points: [
+                    { label: @tr("File Explorer"), text: @tr("the game's files and archives") },
+                    { label: @tr("ModHub"), text: @tr("install and create mods") },
+                    { label: @tr("Assets"), text: @tr("vehicles, weapons, peds and props") },
+                    { label: @tr("World map"), text: @tr("the game's world in 3D") },
+                ],
+                x: tour-nav.absolute-position.x, y: tour-nav.absolute-position.y,
+                width: tour-nav.width, height: tour-nav.height,
+            },
+            {
+                icon: @image-url("../icons/path.svg"),
+                title: @tr("Where you are"),
+                body: @tr("The path shows where you are, inside archives too."),
+                points: [
+                    { label: @tr("Click a part"), text: @tr("go back there") },
+                    { keys: [@tr("Ctrl"), "L"], text: @tr("type a path") },
+                    { keys: ["Alt", "←"], text: @tr("back") },
+                    { keys: ["Alt", "→"], text: @tr("forward") },
+                ],
+                x: tour-address.absolute-position.x, y: tour-address.absolute-position.y,
+                width: tour-address.width, height: tour-address.height,
+            },
+            {
+                icon: @image-url("../icons/search.svg"),
+                title: @tr("Search"),
+                body: @tr("Find anything in the game."),
+                points: [
+                    { keys: [@tr("Ctrl"), "F"], text: @tr("names, hashes and the text in files") },
+                    { keys: [@tr("Ctrl"), @tr("Shift"), "F"], text: @tr("filter the list shown") },
+                ],
+                x: tour-search.absolute-position.x, y: tour-search.absolute-position.y,
+                width: tour-search.width, height: tour-search.height,
+            },
+            {
+                icon: @image-url("../icons/archive.svg"),
+                title: @tr("Files and archives"),
+                body: @tr("Folders, archives and what they hold."),
+                points: [
+                    { label: @tr("Double-click"), text: @tr("opens folders, archives and texture dictionaries") },
+                    { keys: [@tr("Ctrl"), @tr("Enter")], text: @tr("shows a model or image in the viewer") },
+                    { label: @tr("Right-click"), text: @tr("everything you can do with a file") },
+                ],
+                x: list-scope.absolute-position.x, y: list-scope.absolute-position.y,
+                width: list-scope.width, height: list-scope.height,
+            },
+            {
+                icon: @image-url("../icons/extract.svg"),
+                title: @tr("Actions"),
+                body: @tr("What you can do with the selection."),
+                points: [
+                    { label: @tr("Extract"), text: @tr("copies files out of the game") },
+                    { label: @tr("Open in viewer"), text: @tr("shows models in 3D") },
+                    { label: @tr("Add, replace, rename"), text: @tr("once editing is unlocked") },
+                ],
+                x: tour-actions.absolute-position.x, y: tour-actions.absolute-position.y,
+                width: tour-actions.width, height: tour-actions.height,
+            },
+            {
+                icon: @image-url("../icons/lock.svg"),
+                title: @tr("Read-only until you unlock"),
+                body: @tr("Nothing in the game changes until you unlock editing here."),
+                points: [
+                    { keys: [@tr("Ctrl"), "Z"], text: @tr("undoes the newest change") },
+                    { label: @tr("History"), text: @tr("lists every change") },
+                ],
+                x: tour-edit.absolute-position.x, y: tour-edit.absolute-position.y,
+                width: tour-edit.width, height: tour-edit.height,
+            },
+            {
+                icon: @image-url("../icons/help.svg"),
+                title: @tr("Help at hand"),
+                body: @tr("Help is always one key or click away."),
+                points: [
+                    { keys: ["F1"], text: @tr("keyboard shortcuts") },
+                    { label: @tr("Help → Legend"), text: @tr("marks and icons explained") },
+                    { label: @tr("Help → Tour of this view"), text: @tr("this tour again") },
+                    { label: @tr("Settings → Behaviour"), text: @tr("start, reset or turn off tours") },
+                ],
+                x: 0, y: 0, width: 0, height: 0,
+            },
+        ];
+        done => {
+            root.tour = "";
+            root.tour-done("files");
+        }
+        all-off => {
+            root.tour = "";
+            root.tour-all-off();
         }
     }
 }

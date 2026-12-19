@@ -80,7 +80,11 @@ fn a_texture_dictionary_counts_its_textures() {
         [
             ("Type", "Texture dictionary"),
             ("Textures", "2"),
-            ("", "Extract… exports DDS files like OpenIV; Save PNG… exports images."),
+            (
+                "",
+                "Export to DDS… saves the textures as the game has them, with all mipmaps (Extract… does the same); \
+                 Export to PNG… saves pictures.",
+            ),
         ]
     );
 }

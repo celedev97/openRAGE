@@ -60,24 +60,24 @@ struct Builder<'a> {
     fixes: Vec<Fix>,
 }
 
-fn element_children<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
+pub(in crate::meta) fn element_children<'a, 'i>(node: Node<'a, 'i>) -> impl Iterator<Item = Node<'a, 'i>> {
     node.children().filter(Node::is_element)
 }
 
-fn text(node: Node<'_, '_>) -> String {
+pub(in crate::meta) fn text(node: Node<'_, '_>) -> String {
     node.children().filter(Node::is_text).filter_map(|t| t.text()).collect()
 }
 
-fn attr<'a>(node: Node<'a, '_>, name: &str) -> R<&'a str> {
+pub(in crate::meta) fn attr<'a>(node: Node<'a, '_>, name: &str) -> R<&'a str> {
     node.attribute(name).ok_or_else(|| format!("<{}> has no {name}", node.tag_name().name()))
 }
 
-fn value<'a>(node: Node<'a, '_>) -> R<&'a str> {
+pub(in crate::meta) fn value<'a>(node: Node<'a, '_>) -> R<&'a str> {
     attr(node, "value")
 }
 
 /// An integer as the XML writes them: decimal (maybe negative) or `0x` hex.
-fn int(s: &str) -> R<i128> {
+pub(in crate::meta) fn int(s: &str) -> R<i128> {
     let t = s.trim();
     let parsed = match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
         Some(hex) => i128::from_str_radix(hex, 16),
@@ -136,12 +136,12 @@ fn flag_words_plain(content: &str, words: &mut [u32]) -> R<()> {
     Ok(())
 }
 
-fn float(s: &str) -> R<f32> {
+pub(in crate::meta) fn float(s: &str) -> R<f32> {
     s.trim().parse::<f32>().map_err(|_| format!("\"{s}\" is not a number"))
 }
 
 /// The numbers of a raw array (`1 2 3`, or vectors `1, 2, 3` one to a line).
-fn tokens(node: Node<'_, '_>) -> Vec<String> {
+pub(in crate::meta) fn tokens(node: Node<'_, '_>) -> Vec<String> {
     text(node).split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).map(str::to_owned).collect()
 }
 
@@ -211,7 +211,7 @@ struct ItemsAt {
     size: usize,
 }
 
-fn parse_bool(s: &str) -> R<u8> {
+pub(in crate::meta) fn parse_bool(s: &str) -> R<u8> {
     match s {
         "true" | "True" | "1" => Ok(1),
         "false" | "False" | "0" => Ok(0),

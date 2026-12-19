@@ -2,6 +2,8 @@
 
 use crate::*;
 
+mod gta4_model;
+
 pub(crate) fn cmd_repack(
     game_dir: &Path,
     archive: &str,
@@ -235,7 +237,11 @@ pub(crate) fn cmd_replace_model(
     if matches!(node, Node::Rpf8File(..) | Node::PlainFile(_)) {
         return super::rdr2_model::replace_rdr2_drawable(game_dir, node, vpath, obj, &o, keys);
     }
-    let Node::ArchiveFile(rpf, id) = node else { bail!("{vpath} is not a file inside an archive") };
+    let (rpf, id) = match node {
+        Node::ArchiveFile(rpf, id) => (rpf, id),
+        Node::Gta4File(a, id) => return gta4_model::replace(game_dir, vpath, &a.read(id)?, obj, &o),
+        _ => bail!("{vpath} is not a file inside an archive"),
+    };
     let lower = vpath.to_ascii_lowercase();
     if lower.ends_with(".ybn") {
         let template = rpf.read_resource(id)?;
@@ -353,19 +359,19 @@ fn material_texture(
 /// Reports what the import did; returns the written model read back.
 fn report_import(imported: &openrage_app::obj::Imported) -> Result<rage_resource::Resource> {
     let several = imported.targets.len() > 1;
-    print_imported(imported, several);
+    print_imported(&imported.targets, &imported.unplaced, several);
     let back = rage_resource::Resource::from_rsc7(&imported.file)?;
     print_closest_levels(&back, &imported.targets, several)?;
     outln!("{} detail level(s), {}", imported.levels, human(imported.file.len() as u64));
     Ok(back)
 }
 
-fn print_imported(imported: &openrage_app::obj::Imported, several: bool) {
-    for t in &imported.targets {
+fn print_imported(targets: &[openrage_app::obj::Target], unplaced: &[String], several: bool) {
+    for t in targets {
         print_target(t, several);
     }
-    if !imported.unplaced.is_empty() {
-        outln!("left out (named after no drawable; --drawable picks one for them): {}", imported.unplaced.join(", "));
+    if !unplaced.is_empty() {
+        outln!("left out (named after no drawable; --drawable picks one for them): {}", unplaced.join(", "));
     }
 }
 
@@ -631,20 +637,50 @@ pub(crate) fn cmd_undo(game_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes an edited placement text back into the `.wpl` at `path`.
-pub(crate) fn cmd_import_wpl(game_dir: &Path, path: &str, file: &Path, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
-    if !path.to_ascii_lowercase().ends_with(".wpl") {
-        bail!("--import works for GTA IV placement files (.wpl)");
+/// Puts an edited text back into the file it came from, or writes the file to `out`.
+pub(crate) fn cmd_import_text(
+    game_dir: &Path,
+    path: &str,
+    file: &Path,
+    out: Option<&Path>,
+    keys: Option<Arc<GtaVKeys>>,
+) -> Result<()> {
+    use openrage_app::gta4::TextForm;
+    use openrage_app::texttable::{self, Kind};
+    let table = Kind::of(path);
+    let form = TextForm::of(path);
+    if table.is_none() && form.is_none() {
+        bail!(
+            "--import works for text tables (.gxt, .gxt2, .nametable), GTA IV placement files (.wpl), \
+             animations (.wad), effect lists (.wpfl), path nodes (.nod) and navigation meshes (.wnv)"
+        );
     }
     let text = fs::read_to_string(file).with_context(|| format!("reading {}", file.display()))?;
     let original = match rage_mods::resolve(game_dir, path, keys.clone())?.0 {
+        Node::ArchiveFile(rpf, id) => rpf.read(id)?,
         Node::Gta4File(a, id) => a.read(id)?,
         Node::PlainFile(p) => fs::read(p)?,
         _ => bail!("{path} is not a file"),
     };
-    let data = openrage_app::gta4::wpl_from_text(&text, Some(&original))?;
-    if data == original {
+    let changed = match (table, form) {
+        (Some(kind), _) => {
+            let data = texttable::from_text(kind, &text).with_context(|| format!("reading {}", file.display()))?;
+            // The original may be laid out differently: what counts is what it says.
+            let same = texttable::to_text(kind, &original)?.0 == texttable::to_text(kind, &data)?.0;
+            (!same).then_some(data)
+        }
+        (None, Some(form)) => {
+            form.from_text(&text, &original).with_context(|| format!("reading {}", file.display()))?
+        }
+        (None, None) => None,
+    };
+    let Some(data) = changed else {
         outln!("No changes.");
+        return Ok(());
+    };
+    if let Some(out) = out {
+        fs::write(out, &data)?;
+        outln!("Saved {}", out.display());
         return Ok(());
     }
     let name = path.rsplit('/').next().unwrap_or(path);

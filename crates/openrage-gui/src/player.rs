@@ -92,7 +92,10 @@ pub(crate) fn open_selected(ui: &AppWindow) {
     }
     let (game_dir, keys) = with_app(|a| (a.game_dir.clone(), a.keys.clone()));
     let weak = win.as_weak();
+    // Until the first picture, or why there is none.
+    let loading = Arc::new(std::sync::Mutex::new(Some(loading::file(ui, &vpath))));
     open_video(vpath, game_dir, keys, move |event| {
+        drop(loading.lock().ok().and_then(|mut l| l.take()));
         weak.upgrade_in_event_loop(move |win| {
             let state = OPEN.with(|o| o.borrow().iter().find(|(i, ..)| *i == id).map(|(_, _, s)| Rc::clone(s)));
             // A closed window drops the video, which ends its thread.

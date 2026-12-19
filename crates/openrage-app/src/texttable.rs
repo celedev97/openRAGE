@@ -2,13 +2,16 @@
 //!
 //! `.gxt2` becomes OpenIV's `.oxt` form (`0xHASH = text`, or the label's name
 //! when it is known); `.nametable` one name per line. Both convert back exactly.
-//! Red Dead Redemption 2's text tables (`.yldb`) use the same text form, for
-//! reading only. GTA IV's (`.gxt`) list their tables as `[NAME]` sections of
+//! Red Dead Redemption 2's text tables (`.yldb`) use the same text form. GTA IV's (`.gxt`) list their tables as `[NAME]` sections of
 //! the same lines.
 
-use anyhow::{Result, bail};
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
 use rage_core::hash::joaat;
 use rage_formats::gxt2;
+
+use crate::install::{Applied, Op, apply_at};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -18,6 +21,10 @@ pub enum Kind {
     NameTable,
     /// GTA IV `.gxt`: tables of strings.
     Gxt,
+    /// Red Dead Redemption 2 `.yldb`, as the `RSC8` file it is outside an
+    /// archive. [`Kind::of`] does not name it: in an archive it has no header
+    /// (see [`rdr2_file`]).
+    Yldb,
 }
 
 impl Kind {
@@ -39,13 +46,14 @@ impl Kind {
             Self::Gxt2 => "GXT2 text table",
             Self::NameTable => "name table",
             Self::Gxt => "GTA IV text table",
+            Self::Yldb => "RDR2 text table",
         }
     }
 
     /// The text form's file extension, e.g. for exports.
     pub fn text_extension(self) -> &'static str {
         match self {
-            Self::Gxt2 => "oxt",
+            Self::Gxt2 | Self::Yldb => "oxt",
             Self::NameTable => "txt",
             Self::Gxt => "txt",
         }
@@ -73,6 +81,10 @@ pub fn to_text(kind: Kind, data: &[u8]) -> Result<(String, usize)> {
             let tables = rage_formats::gxt::parse(data)?;
             let n = tables.iter().map(|t| t.entries.len()).sum();
             (rage_formats::gxt::to_text(&tables, label_name), n)
+        }
+        Kind::Yldb => {
+            let res = rage_rpf::rpf8::parse_resource_file(data).context("not an RSC8 resource")?;
+            rdr2_to_text(&res)?
         }
         Kind::NameTable if data.is_empty() => (String::new(), 0),
         Kind::NameTable => {
@@ -106,11 +118,38 @@ pub fn rdr2_entry_to_text(rpf: &rage_rpf::Rpf8, i: usize) -> Result<(String, usi
     rdr2_to_text(&rpf.read_resource(entry)?)
 }
 
+/// The `RSC8` file of the Red Dead Redemption 2 text table at `vpath`, for [`Kind::Yldb`].
+pub fn rdr2_file(game_dir: &Path, vpath: &str) -> Result<Vec<u8>> {
+    crate::rdr2::metadata::file(game_dir, vpath)
+}
+
+/// Writes `text`, an edited copy of the table's text form, back into the
+/// `.yldb` at `vpath` (in `lml/replace`); `None` if nothing changed.
+pub fn set_rdr2_text(game_dir: &Path, vpath: &str, text: &str) -> Result<Option<Applied>> {
+    let old = to_text(Kind::Yldb, &rdr2_file(game_dir, vpath)?)?.0;
+    let new = from_text(Kind::Yldb, text)?;
+    if to_text(Kind::Yldb, &new)?.0 == old {
+        return Ok(None);
+    }
+    let name = vpath.rsplit('/').next().unwrap_or(vpath);
+    apply_at(game_dir, None, vpath, Op::Set(new), &format!("Edited {name}")).map(Some)
+}
+
+/// The text form of a `.yldb` as an `RSC8` file.
+fn rdr2_from_text(text: &str) -> Result<Vec<u8>> {
+    // The game's tables all have this header: nothing compressed, resource version 5.
+    const INFO: u32 = 0x1F05;
+    let res = rage_formats::ldb_write::write(&gxt2::from_oxt(text)?)?;
+    let header = [rage_rpf::rpf8::RSC8_MAGIC, INFO, res.version >> 4, res.version & 0xF].map(u32::to_le_bytes).concat();
+    Ok(crate::rdr2::textures::with_pages(&header, &res))
+}
+
 /// Converts edited text back to the file format.
 pub fn from_text(kind: Kind, text: &str) -> Result<Vec<u8>> {
     Ok(match kind {
         Kind::Gxt2 => gxt2::write(&gxt2::from_oxt(text)?),
         Kind::Gxt => rage_formats::gxt::write(&rage_formats::gxt::from_text(text)?),
+        Kind::Yldb => rdr2_from_text(text)?,
         Kind::NameTable => {
             let mut out = Vec::new();
             for line in text.lines() {
@@ -159,6 +198,17 @@ mod tests {
     }
 
     #[test]
+    fn rdr2_tables_are_written_from_their_text() {
+        let text = "Version 2 30\n{\n\t0x0000ABCD = Hi\\nthere\n\t0x0000ABCE = \n}\n";
+        let file = from_text(Kind::Yldb, text).unwrap();
+        assert_eq!(to_text(Kind::Yldb, &file).unwrap(), (text.to_owned(), 2));
+        assert_eq!(rage_rpf::rpf8::parse_resource_file(&file).unwrap().version, 5);
+        assert!(from_text(Kind::Yldb, "\t0x1 = a\n\t0x1 = b\n").is_err());
+        assert!(to_text(Kind::Yldb, b"no resource").is_err());
+        assert_eq!(Kind::of("a.yldb"), None);
+    }
+
+    #[test]
     fn gxt2_round_trip() {
         let data = gxt2::write(&[gxt2::Entry { hash: 7, text: "Hello".into() }]);
         let (text, n) = to_text(Kind::Gxt2, &data).unwrap();
@@ -179,9 +229,10 @@ mod tests {
 
     #[test]
     fn every_kind_has_a_name_and_a_text_extension() {
-        let all = [Kind::Gxt2, Kind::NameTable, Kind::Gxt];
-        assert_eq!(all.map(Kind::name), ["GXT2 text table", "name table", "GTA IV text table"]);
-        assert_eq!(all.map(Kind::text_extension), ["oxt", "txt", "txt"]);
+        let all = [Kind::Gxt2, Kind::NameTable, Kind::Gxt, Kind::Yldb];
+        let names = ["GXT2 text table", "name table", "GTA IV text table", "RDR2 text table"];
+        assert_eq!(all.map(Kind::name), names);
+        assert_eq!(all.map(Kind::text_extension), ["oxt", "txt", "txt", "oxt"]);
     }
 
     #[test]

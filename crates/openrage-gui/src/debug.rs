@@ -85,6 +85,28 @@ fn debug_set_state(ui: &AppWindow) {
     if std::env::var("OPENRAGE_EDIT").is_ok() {
         ui.set_edit_mode(true);
     }
+    // `OPENRAGE_TOUR=files:3` shows that tour at that step (counted from 0); `viewer:…` in the newest viewer,
+    // `settings:…` in the settings window.
+    if let Ok(tour) = std::env::var("OPENRAGE_TOUR") {
+        let (id, step) = tour.split_once(':').unwrap_or((tour.as_str(), "0"));
+        let step = step.parse().unwrap_or(0);
+        if id == crate::tour::VIEWER {
+            if let Some(v) = viewer::newest() {
+                v.invoke_start_tour();
+                v.set_tour_index(step);
+            }
+        } else if id == crate::tour::settings::ID {
+            settings_ui::open(ui, 0);
+            if let Some(s) = settings_ui::window() {
+                s.invoke_start_tour();
+                s.set_tour_index(step);
+            }
+        } else if id != crate::tour::map::MAP && id != crate::tour::editor::EDITOR {
+            // `map:…` starts once the map has loaded (debug/maps.rs).
+            ui.set_tour_index(step);
+            ui.set_tour(id.into());
+        }
+    }
     if let Ok(i) = std::env::var("OPENRAGE_PICK_GAME") {
         ui.set_game_chooser_visible(false);
         ui.invoke_game_chosen(i.parse().unwrap_or(0), false);
@@ -170,9 +192,17 @@ fn debug_select_file(ui: &AppWindow) {
     });
     let Some(row) = row else { return };
     select_row(ui, row);
-    // `OPENRAGE_PLAY=1` plays the selected sound or video.
+    // `OPENRAGE_PLAY=1` plays the selected sound or video, or opens the selected animation.
     if std::env::var("OPENRAGE_PLAY").is_ok() {
-        with_app(|a| a.play_when_ready = true);
+        let clips = with_app(|a| {
+            let l = a.listing.as_ref()?;
+            let item = l.items.get(a.selected?)?;
+            is_clip_dictionary(item).then(|| browser::join(&l.vpath, &item.name))
+        });
+        match clips {
+            Some(vpath) => model_ui::open_clip_dictionary(ui, vpath),
+            None => with_app(|a| a.play_when_ready = true),
+        }
     }
     // `OPENRAGE_PLUGIN_RUN=<n>` runs the selected file's n-th plugin action.
     if let Ok(i) = std::env::var("OPENRAGE_PLUGIN_RUN") {
@@ -187,8 +217,10 @@ fn debug_wait_then_snapshot(ui: &AppWindow, path: String) {
     let started = Instant::now();
     let (weak, timer) = (ui.as_weak(), std::rc::Rc::clone(&waiting));
     waiting.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+        // `OPENRAGE_NO_WAIT` captures what is still loading or being opened.
         let loading = std::env::var("OPENRAGE_NO_WAIT").is_err()
-            && weak.upgrade().is_some_and(|ui| ui.get_preview_loading() || ui.get_asset_pictures_running());
+            && (with_app(|a| a.clip_opening.is_some())
+                || weak.upgrade().is_some_and(|ui| ui.get_preview_loading() || ui.get_asset_pictures_running()));
         if (with_app(|a| a.suggest_pending || a.busy) || loading) && started.elapsed() < Duration::from_secs(60) {
             return;
         }
@@ -263,7 +295,7 @@ fn save_snapshot_and_quit<E>(snap: Option<Result<slint::SharedPixelBuffer<slint:
 /// The part of [`debug_snapshot`] after selecting a file.
 #[cfg(debug_assertions)]
 pub(crate) fn debug_snapshot_rest(ui: &AppWindow, path: String) {
-    if debug_tool(ui, &path) || debug_asi(ui, &path) {
+    if debug_tool(ui, &path) || debug_asi(ui, &path) || debug_oiv(ui, &path) {
         return;
     }
     // A file selected by `OPENRAGE_SELECT` opens in the viewer only now.
@@ -294,6 +326,63 @@ fn debug_tool(ui: &AppWindow, path: &str) -> bool {
         save_snapshot_and_quit(newest_tool_window().map(|w| w.window().take_snapshot()), &path);
     });
     true
+}
+
+/// `OPENRAGE_OIV=<file.oiv>`: the window that installs that package instead of the explorer.
+/// `OPENRAGE_OIV_TAB=<0-2>` picks its tab, `OPENRAGE_OIV_SIZE=<w>x<h>` its size, `OPENRAGE_OIV_TECHNICAL=1` shows
+/// the technical details, `OPENRAGE_OIV_FOLD=<n>` unfolds the n-th archive and `OPENRAGE_OIV_INSTALL=1` installs
+/// the package into the game that is open (use a test copy!) and shows the result.
+#[cfg(debug_assertions)]
+fn debug_oiv(ui: &AppWindow, path: &str) -> bool {
+    let Ok(file) = std::env::var("OPENRAGE_OIV") else { return false };
+    open_package(ui, file.into());
+    let (path, waiting, started) = (path.to_owned(), std::rc::Rc::new(slint::Timer::default()), Instant::now());
+    let (weak, timer) = (ui.as_weak(), std::rc::Rc::clone(&waiting));
+    let mut installing = false;
+    waiting.start(slint::TimerMode::Repeated, Duration::from_millis(300), move || {
+        let (Some(ui), Some(win)) = (weak.upgrade(), oiv_install_ui::window()) else {
+            if started.elapsed() > Duration::from_secs(60) {
+                timer.stop();
+                let _ = slint::quit_event_loop();
+            }
+            return;
+        };
+        let stage = win.get_view().stage;
+        if !installing {
+            debug_oiv_view(&win);
+            if std::env::var("OPENRAGE_OIV_INSTALL").is_ok() {
+                ui.set_edit_mode(true);
+                win.set_edit_mode(true);
+                win.invoke_action("install".into(), 0);
+                installing = true;
+                return;
+            }
+        } else if stage < 2 {
+            return;
+        }
+        timer.stop();
+        let path = path.clone();
+        slint::Timer::single_shot(Duration::from_millis(800), move || {
+            save_snapshot_and_quit(oiv_install_ui::window().map(|w| w.window().take_snapshot()), &path);
+        });
+    });
+    true
+}
+
+/// The size, tab, unfolded archive and details of [`debug_oiv`]'s window.
+#[cfg(debug_assertions)]
+fn debug_oiv_view(win: &OivInstallWindow) {
+    if let Some((w, h)) = std::env::var("OPENRAGE_OIV_SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))))
+    {
+        win.window().set_size(slint::LogicalSize::new(w, h));
+    }
+    if let Some(n) = std::env::var("OPENRAGE_OIV_FOLD").ok().and_then(|n| n.parse().ok()) {
+        win.invoke_action("group".into(), n);
+    }
+    win.set_technical(std::env::var("OPENRAGE_OIV_TECHNICAL").is_ok());
+    win.set_tab(std::env::var("OPENRAGE_OIV_TAB").ok().and_then(|t| t.parse().ok()).unwrap_or(0));
 }
 
 /// `OPENRAGE_ASI`: the ASI mods window instead of the explorer.
@@ -329,6 +418,13 @@ fn debug_open_windows(ui: &AppWindow) {
     }
     if std::env::var("OPENRAGE_UNLOCK").is_ok() {
         ui.set_unlock_visible(true);
+    }
+    // `OPENRAGE_TOUR=editor:<step>`: that step in the newest editor.
+    if let Some(step) = std::env::var("OPENRAGE_TOUR").ok().and_then(|t| t.strip_prefix("editor:")?.parse().ok())
+        && let Some(e) = editor::newest()
+    {
+        e.invoke_start_tour();
+        e.set_tour_index(step);
     }
 }
 

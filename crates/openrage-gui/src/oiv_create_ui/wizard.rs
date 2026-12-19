@@ -2,7 +2,7 @@
 //! ([`Selection`]), putting the package together ([`prepare`]) and what the
 //! window shows ([`view`]): plain Rust, tested without a window.
 
-use openrage_app::batch::Game;
+use openrage_app::batch::{Game, game_of};
 use openrage_app::oiv::export::{add_changes, add_folder};
 use openrage_app::oiv::{PackageBuilder, PackageInfo};
 use rage_mods::Change;
@@ -234,7 +234,7 @@ pub(crate) struct Wizard {
 impl Wizard {
     /// A new wizard; `game` is the open game folder, used only when it is GTA V.
     pub(crate) fn new(game: Option<PathBuf>) -> Self {
-        let game = game.filter(|g| Game::of(g) == Game::Gta5);
+        let game = game.filter(|g| matches!(game_of(g), Game::Gta5(_)));
         Wizard {
             step: Step::Source,
             source: if game.is_some() { Source::Mods } else { Source::Folder },

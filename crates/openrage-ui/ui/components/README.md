@@ -12,6 +12,7 @@ the standard ones one for one and take the accent colour and the rounder look.
 |---|---|---|
 | `buttons.slint` | `Button`, `AccentButton`, `IconButton` | Plain actions; the one main action of a window (`AccentButton`, or `primary: true`); toolbar glyphs |
 | `inputs.slint` | `LineEdit`, `Slider` | One-line text, `icon` for search fields; a number on a scale |
+| `dropdowns.slint` | `Dropdown` | One choice of a list, optionally with colour squares (used by the model viewer; other windows still have the standard `ComboBox`) |
 | `toggles.slint` | `CheckBox`, `ToggleRow` | On/off settings, the label wraps; a switch or one choice of a few as a row with a dot |
 | `surfaces.slint` | `Card`, `Notice`, `WindowHeader`, `WindowFooter` | Grouped content; hints and warnings; the top and bottom of a tool window |
 | `labels.slint` | `Pill`, `Chip`, `CopyLabel` | Read-only tags; filters with a count; names and hashes to copy with a click |

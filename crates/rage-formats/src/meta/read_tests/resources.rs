@@ -97,7 +97,8 @@ fn a_gta5_meta_resource_is_parsed_and_written() {
 
 #[test]
 fn an_rdr2_meta_resource_has_its_fields_moved_and_enum_values_swapped() {
-    let image = Image::filled(VERSION_RDR2, false);
+    // What its 0x40 points to is no name, even if it looks like one.
+    let image = Image::filled(VERSION_RDR2, true);
     let meta = parse(&image.resource()).unwrap();
     assert_eq!(meta.name, "");
     assert_eq!(meta.offset_shift, 20);

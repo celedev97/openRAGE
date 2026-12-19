@@ -1,3 +1,8 @@
+# `cargo live` starts the explorer for trying out changes: the windows are read
+# from the `.slint` files, so only Rust code that changed is compiled.
+[alias]
+live = "run --profile live -p openrage-gui --features live-ui"
+
 # Windows (MSVC): link the C runtime into the programs. Without this the
 # `.exe` files load `vcruntime140.dll` and `vcruntime140_1.dll` from the
 # Visual C++ redistributable, which is not installed on every machine, and

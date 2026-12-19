@@ -1,6 +1,7 @@
 // Building blocks used by more than one window.
 // All user-visible strings go through @tr() so the UI can be translated.
 
+import { ScrollView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
 import { GizmoAxis } from "types.slint";
 import { Button, AccentButton, IconButton } from "components/buttons.slint";
@@ -10,9 +11,10 @@ import { Card, Notice, WindowHeader, WindowFooter } from "components/surfaces.sl
 import { PillTabs, Segment } from "components/tabs.slint";
 import { CheckBox, ToggleRow } from "components/toggles.slint";
 import { Reveal } from "components/motion.slint";
+import { Dropdown } from "components/dropdowns.slint";
 
 // The component library (components/, see its README.md), for the windows to import from here.
-export { CheckBox, Button, AccentButton, IconButton, LineEdit, Pill, Chip, CopyLabel, Card, Notice, WindowHeader, WindowFooter, PillTabs, Segment, ToggleRow, Slider, Reveal }
+export { CheckBox, Button, AccentButton, IconButton, LineEdit, Pill, Chip, CopyLabel, Card, Notice, WindowHeader, WindowFooter, PillTabs, Segment, ToggleRow, Slider, Reveal, Dropdown }
 
 // A value in an info table: selectable and copyable (Ctrl+C), and wrapped
 // anywhere so long names without spaces stay inside the table.
@@ -54,63 +56,40 @@ export component Arrow inherits Rectangle {
     }
 }
 
-export component FormatIcon inherits Rectangle {
-    in property <string> name;
-    in property <color> tint;
-    // A file that holds other files (opens like a folder): marked with a badge.
-    in property <bool> container;
-    // The file's own picture (a program's icon), shown instead of the type's icon.
-    in property <bool> has-picture;
-    in property <image> picture;
-    width: Theme.icon-size;
-    height: Theme.icon-size;
-    if root.has-picture: Image {
-        width: 100%;
-        height: 100%;
-        source: root.picture;
-        image-fit: contain;
-        image-rendering: smooth;
-    }
-    if !root.has-picture: Image {
-        width: 100%;
-        height: 100%;
-        source: Icons.get(root.name);
-        colorize: Icons.coloured(root.name) ? transparent : root.tint;
-        image-rendering: smooth;
-    }
-    if root.container: Rectangle {
-        x: parent.width - self.width + 3px;
-        y: parent.height - self.height + 3px;
-        width: 10px;
-        height: 10px;
-        border-radius: 3px;
-        background: root.tint;
-        border-width: 1.5px;
-        border-color: Theme.background;
-        // Three stacked lines: "contains items".
-        for i in 3: Rectangle {
-            x: 2.5px;
-            y: 2.5px + i * 2px;
-            width: 5px;
-            height: 1px;
-            background: Theme.background;
-        }
-    }
-}
-
 // Busy indicator: a ring with an arc that circles at a steady pace (endless), or fills with `progress` (0..1).
 // Used instead of the standard one, whose arc grows and shrinks while it turns and jumps back at its shortest.
+// It shows only after `delay`, so a task that is done at once does not flash it. With
+// Theme.reduce-motion the endless arc stands still and pulses instead of circling.
 export component Spinner inherits Rectangle {
     in property <float> progress;
     in property <bool> indeterminate;
+    // How long it stays hidden after it appears (0ms: at once).
+    in property <duration> delay: 200ms;
+    // What a screen reader says it is.
+    in property <string> label: @tr("Loading…");
+    in property <color> colour: Theme.accent;
     preferred-width: 24px;
     preferred-height: 24px;
     accessible-role: progress-indicator;
+    accessible-label: root.label;
     accessible-value: root.indeterminate ? "" : round(root.progress * 100) + "%";
+    property <bool> shown: root.delay <= 0ms;
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Theme.motion-fast; }
+    Timer {
+        interval: max(root.delay, 1ms);
+        running: !root.shown;
+        triggered => { root.shown = true; }
+    }
     property <length> side: min(root.width, root.height);
+    property <bool> still: Theme.reduce-motion;
     // Where the arc starts and how much of the ring it covers, in turns.
-    property <float> start: root.indeterminate ? mod(animation-tick(), 900ms) / 900ms : 0;
+    property <float> start: root.indeterminate && !root.still ? mod(animation-tick(), 900ms) / 900ms : 0;
     property <float> span: root.indeterminate ? 0.28 : clamp(root.progress, 0, 0.9999);
+    // Reduced motion: the standing arc fades between half and full strength.
+    property <float> pulse: root.indeterminate && root.still && root.shown
+        ? 0.75 + 0.25 * cos(mod(animation-tick(), 1600ms) / 1600ms * 360deg)
+        : 1;
     Path {
         x: (root.width - root.side) / 2;
         y: (root.height - root.side) / 2;
@@ -131,8 +110,9 @@ export component Spinner inherits Rectangle {
         height: root.side;
         viewbox-width: 100;
         viewbox-height: 100;
-        stroke: Theme.accent;
+        stroke: root.colour;
         stroke-width: max(2px, root.side / 9);
+        opacity: root.pulse;
         MoveTo {
             x: 50 + 44 * sin(root.start * 360deg);
             y: 50 - 44 * cos(root.start * 360deg);
@@ -144,6 +124,157 @@ export component Spinner inherits Rectangle {
             y: 50 - 44 * cos((root.start + root.span) * 360deg);
             sweep: true;
             large-arc: root.span > 0.5;
+        }
+    }
+}
+
+export component FormatIcon inherits Rectangle {
+    in property <string> name;
+    in property <color> tint;
+    // A file that holds other files (opens like a folder): marked with a badge.
+    in property <bool> container;
+    // The file's own picture (a program's icon), shown instead of the type's icon.
+    in property <bool> has-picture;
+    in property <image> picture;
+    // The file is being opened: a spinner of the same size takes the icon's place (after a moment, so that quick
+    // work does not make it flash).
+    in property <bool> opening;
+    property <bool> waited;
+    property <bool> spinning: root.opening && root.waited;
+    width: Theme.icon-size;
+    height: Theme.icon-size;
+    changed opening => {
+        if (!root.opening) {
+            root.waited = false;
+        }
+    }
+    Timer {
+        interval: 200ms;
+        running: root.opening && !root.waited;
+        triggered => { root.waited = true; }
+    }
+    if root.spinning: Spinner {
+        width: 100%;
+        height: 100%;
+        indeterminate: true;
+        delay: 0ms;
+        // The type's color: the accent would not be seen on a selected row.
+        colour: root.tint;
+    }
+    if root.has-picture && !root.spinning: Image {
+        width: 100%;
+        height: 100%;
+        source: root.picture;
+        image-fit: contain;
+        image-rendering: smooth;
+    }
+    if !root.has-picture && !root.spinning: Image {
+        width: 100%;
+        height: 100%;
+        source: Icons.get(root.name);
+        colorize: Icons.coloured(root.name) ? transparent : root.tint;
+        image-rendering: smooth;
+    }
+    if root.container && !root.spinning: Rectangle {
+        x: parent.width - self.width + 3px;
+        y: parent.height - self.height + 3px;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        background: root.tint;
+        border-width: 1.5px;
+        border-color: Theme.background;
+        // Three stacked lines: "contains items".
+        for i in 3: Rectangle {
+            x: 2.5px;
+            y: 2.5px + i * 2px;
+            width: 5px;
+            height: 1px;
+            background: Theme.background;
+        }
+    }
+}
+
+// Covers a list or a pane while what it is going to show loads: a faint veil, a spinner in the
+// middle and below it what is loading. Like the Spinner it waits `delay` before it shows. It lets
+// clicks through, so a newer choice can take the place of the one still loading.
+export component LoadingOverlay inherits Rectangle {
+    in property <string> text;
+    in property <duration> delay: 200ms;
+    property <bool> shown: root.delay <= 0ms;
+    background: root.shown ? Theme.background.with-alpha(0.6) : transparent;
+    animate background { duration: Theme.motion; }
+    Timer {
+        interval: max(root.delay, 1ms);
+        running: !root.shown;
+        triggered => { root.shown = true; }
+    }
+    if root.shown: VerticalLayout {
+        alignment: center;
+        spacing: Theme.space-s;
+        padding: Theme.space-xl;
+        HorizontalLayout {
+            alignment: center;
+            Spinner {
+                width: 32px;
+                height: 32px;
+                indeterminate: true;
+                delay: 0ms;
+                label: root.text != "" ? root.text : @tr("Loading…");
+            }
+        }
+        if root.text != "": Text {
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            text: root.text;
+            font-size: Theme.font-small;
+            color: Theme.text-muted;
+        }
+    }
+}
+
+// Floats over a list while something opens in a window of its own: a spinner and what is opening. Like the Spinner
+// it waits a moment before it shows, and it lets clicks through.
+export component LoadingPill inherits Rectangle {
+    in property <string> text;
+    in property <duration> delay: 200ms;
+    property <bool> shown: root.delay <= 0ms;
+    width: min(root.max-width, row.preferred-width);
+    height: row.preferred-height;
+    border-radius: root.height / 2;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    drop-shadow-blur: 12px;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-color: #00000050;
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Theme.motion-fast; }
+    Timer {
+        interval: max(root.delay, 1ms);
+        running: !root.shown;
+        triggered => { root.shown = true; }
+    }
+    row := HorizontalLayout {
+        padding: Theme.space-s;
+        padding-left: Theme.space-m;
+        padding-right: Theme.space-l;
+        spacing: Theme.space-s;
+        VerticalLayout {
+            alignment: center;
+            Spinner {
+                width: 18px;
+                height: 18px;
+                indeterminate: true;
+                delay: 0ms;
+                label: root.text;
+            }
+        }
+        Text {
+            vertical-alignment: center;
+            overflow: elide;
+            text: root.text;
+            color: Theme.text;
         }
     }
 }
@@ -307,14 +438,22 @@ export component Dialog inherits Rectangle {
     in property <string> subtitle;
     in property <length> panel-width: 520px;
     in property <length> panel-height: 400px;
+    // As tall as the content needs (in place of `panel-height`), up to the window.
+    in property <bool> fit-content;
     in property <bool> closable: true;
     callback close();
+    // The dialog covers exactly the window. Without these, the content's minimum height would
+    // stretch it (and the panel centred in it) beyond the window: low windows pushed it down.
+    min-width: 0px;
+    min-height: 0px;
     // Fades in with the scrim while the panel rises the last few pixels (Theme.motion).
     property <bool> shown;
     background: root.shown ? Theme.scrim : Theme.scrim.transparentize(1);
     animate background { duration: Theme.motion; easing: ease-out; }
     TouchArea { }
     scope := FocusScope {
+        width: root.width;
+        height: root.height;
         KeyBinding {
             keys: @keys(Escape);
             enabled: root.closable;
@@ -322,7 +461,7 @@ export component Dialog inherits Rectangle {
         }
         panel := Rectangle {
             width: min(root.panel-width, root.width - 48px);
-            height: min(root.panel-height, root.height - 48px);
+            height: min(root.fit-content ? content.preferred-height : root.panel-height, root.height - 48px);
             y: (parent.height - self.height) / 2 + (root.shown ? 0px : 12px);
             opacity: root.shown ? 1 : 0;
             animate y, opacity { duration: Theme.motion; easing: ease-out; }
@@ -335,7 +474,7 @@ export component Dialog inherits Rectangle {
             drop-shadow-color: Theme.shadow;
             accessible-role: groupbox;
             accessible-label: root.title;
-            VerticalLayout {
+            content := VerticalLayout {
                 padding: Theme.space-xl;
                 spacing: Theme.space-m;
                 HorizontalLayout {
@@ -347,7 +486,7 @@ export component Dialog inherits Rectangle {
                             text: root.title;
                             font-size: Theme.font-heading;
                             font-weight: 700;
-                            overflow: elide;
+                            wrap: word-wrap;
                             color: Theme.text;
                         }
                         if root.subtitle != "": Text {
@@ -540,99 +679,112 @@ export component StepMark inherits HorizontalLayout {
 }
 
 // Asks before unlocking edit mode (used by the main window and editor windows).
-export component UnlockDialog {
+export component UnlockDialog inherits Dialog {
     /// The folder changes go to: `mods`, or `update` for GTA IV.
     in property <string> folder: "mods";
     /// GTA IV: whether changes may go into the game's own files instead.
     in property <bool> can-choose;
     /// Changes go into the game's own files (originals kept).
     in property <bool> in-game;
+    property <bool> advanced;
     callback choose(bool);
     callback confirm();
     callback cancel();
-    Dialog {
-        width: root.width;
-        height: root.height;
-        title: @tr("Unlock editing?");
-        panel-width: 540px;
-        panel-height: root.can-choose ? (root.in-game ? 450px : 395px) : 360px;
-        close => { root.cancel(); }
-        Text {
-            wrap: word-wrap;
-            color: Theme.text;
-            text: @tr("Edit mode lets OpenRAGE change archives, textures and text files, and install packages.");
-        }
-        Rectangle {
-            border-radius: Theme.radius;
-            background: Theme.warning.with-alpha(0.14);
-            border-width: 1px;
-            border-color: Theme.warning.with-alpha(0.5);
-            HorizontalLayout {
-                padding: Theme.space-m;
-                spacing: Theme.space-m;
-                Image {
-                    y: Theme.space-xs;
-                    width: 22px;
-                    height: 22px;
-                    source: @image-url("icons/warning.svg");
-                    colorize: Theme.warning;
-                }
-                VerticalLayout {
-                    spacing: Theme.space-xs;
-                    Text {
-                        text: @tr("Do not play online with modified files.");
-                        font-weight: 700;
-                        wrap: word-wrap;
-                        color: Theme.warning;
-                    }
-                    Text {
-                        text: @tr("Rockstar can ban accounts that join GTA Online with changed game files. Use mods only in story mode.");
-                        wrap: word-wrap;
-                        color: Theme.text;
-                    }
-                }
-            }
-        }
-        VerticalLayout {
-            spacing: Theme.space-xs;
+    title: @tr("Unlock editing?");
+    panel-width: 540px;
+    fit-content: true;
+    close => { root.cancel(); }
+    // The texts scroll in a low window; the buttons stay in place.
+    ScrollView {
+        preferred-height: texts.preferred-height;
+        min-height: 0px;
+        content-width: self.visible-width;
+        content-height: texts.preferred-height;
+        texts := VerticalLayout {
+            y: 0px;
+            width: parent.visible-width;
+            spacing: Theme.space-m;
             Text {
                 wrap: word-wrap;
-                color: Theme.text-muted;
-                text: root.in-game
-                    ? @tr("• Changes go into the game's own files. The original of each file is kept first and can be put back from History.")
-                    : @tr("• Game files are never changed: an archive is copied to the {} folder before its first change.", root.folder);
+                color: Theme.text;
+                text: @tr("Edit mode lets OpenRAGE change archives, textures and text files, and install packages.");
             }
-            Text {
-                wrap: word-wrap;
-                color: Theme.text-muted;
-                text: @tr("• Every change is recorded in History and can be undone.");
+            Rectangle {
+                border-radius: Theme.radius;
+                background: Theme.warning.with-alpha(0.14);
+                border-width: 1px;
+                border-color: Theme.warning.with-alpha(0.5);
+                HorizontalLayout {
+                    padding: Theme.space-m;
+                    spacing: Theme.space-m;
+                    Image {
+                        y: Theme.space-xs;
+                        width: 22px;
+                        height: 22px;
+                        source: @image-url("icons/warning.svg");
+                        colorize: Theme.warning;
+                    }
+                    VerticalLayout {
+                        spacing: Theme.space-xs;
+                        Text {
+                            text: @tr("Do not play online with modified files.");
+                            font-weight: 700;
+                            wrap: word-wrap;
+                            color: Theme.warning;
+                        }
+                        Text {
+                            text: @tr("Rockstar can ban accounts that join GTA Online with changed game files. Use mods only in story mode.");
+                            wrap: word-wrap;
+                            color: Theme.text;
+                        }
+                    }
+                }
             }
-            if root.can-choose: CheckBox {
-                text: @tr("Write directly into the game files (instead of the {} folder)", root.folder);
-                checked: root.in-game;
-                toggled => { root.choose(self.checked); }
-            }
-            if root.can-choose && root.in-game: Text {
-                wrap: word-wrap;
-                color: Theme.warning;
-                text: @tr("Game updates and file checks in the launcher can undo these changes or break the game. Never play online with changed game files.");
+            VerticalLayout {
+                spacing: Theme.space-xs;
+                Text {
+                    wrap: word-wrap;
+                    color: Theme.text-muted;
+                    text: root.in-game
+                        ? @tr("• Changes go into the game's own files. The original of each file is kept first and can be put back from History.")
+                        : @tr("• Game archives stay untouched: an archive is copied to the {} folder before its first change. Files lying loose in the game folder are changed directly.", root.folder);
+                }
+                Text {
+                    wrap: word-wrap;
+                    color: Theme.text-muted;
+                    text: @tr("• Changes to files are recorded in History and can be undone. Renaming, new folders and moving to the trash on disk are not.");
+                }
+                if root.can-choose && !root.in-game && !root.advanced: HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: @tr("Advanced options");
+                        clicked => { root.advanced = true; }
+                    }
+                }
+                if root.can-choose && (root.in-game || root.advanced): CheckBox {
+                    text: @tr("Write directly into the game files (instead of the {} folder)", root.folder);
+                    checked: root.in-game;
+                    toggled => { root.choose(self.checked); }
+                }
+                if root.can-choose && root.in-game: Text {
+                    wrap: word-wrap;
+                    color: Theme.warning;
+                    text: @tr("Game updates and file checks in the launcher can undo these changes or break the game. Never play online with changed game files.");
+                }
             }
         }
-        Rectangle {
-            vertical-stretch: 1;
+    }
+    HorizontalLayout {
+        alignment: end;
+        spacing: Theme.space-s;
+        Button {
+            text: @tr("Cancel");
+            clicked => { root.cancel(); }
         }
-        HorizontalLayout {
-            alignment: end;
-            spacing: Theme.space-s;
-            Button {
-                text: @tr("Cancel");
-                clicked => { root.cancel(); }
-            }
-            AccentButton {
-                text: @tr("Unlock editing");
-                icon: @image-url("icons/unlock.svg");
-                clicked => { root.confirm(); }
-            }
+        AccentButton {
+            text: @tr("Unlock editing");
+            icon: @image-url("icons/unlock.svg");
+            clicked => { root.confirm(); }
         }
     }
 }

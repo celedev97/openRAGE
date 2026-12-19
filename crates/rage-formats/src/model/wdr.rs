@@ -9,7 +9,8 @@
 //!   types (0 = texture), `0x28` name hash, `0x34` parameter name hashes,
 //!   `0x44` shader name; a texture reference keeps its name at `0x14`;
 //! * model: `0x04` geometries, `0x10` shader index per geometry, `0x15`
-//!   skinned flag;
+//!   skinned flag, `0x17` the bone it sits on when it is not skinned (see
+//!   [`pieces`]);
 //! * geometry: `0x0C` vertex buffer, `0x1C` index buffer, `0x38` bone table
 //!   (u16 skeleton indices) with its count at `0x3E`;
 //! * vertex buffer: `0x04` count, `0x08` data, `0x0C` stride, `0x10`
@@ -20,9 +21,12 @@
 //!   `0x40`), count at `0x14`;
 //! * drawable dictionary: `0x10` name hashes, `0x18` drawables;
 //! * fragment: `0xB0` name, `0xB4` main drawable, `0xD4` children (each with
-//!   its skeleton bone index at `0x0E` and its drawable at `0x90`), collision
-//!   bound at `0xEC`, child count at `0x1F2`.
+//!   its skeleton bone index at `0x0E`, its drawable at `0x90` and the one it
+//!   has once damaged at `0x94`), collision
+//!   bound at `0xEC` (a composite of one part per child), count of the groups
+//!   that break off as one at `0x1F2`, child count at `0x1F3`.
 
+use rage_core::hash::joaat;
 use rage_resource::{Resource, ResourceError};
 
 use crate::drawable::{
@@ -31,8 +35,10 @@ use crate::drawable::{
 use crate::ytd;
 
 mod fragment;
+pub(in crate::model) mod pieces;
 
-pub use fragment::{fragment_bound, fragment_name, parse_wft};
+pub use fragment::{fragment_bound, fragment_name, parse_wft, parse_wft_damaged};
+use pieces::{Pieces, is_skinned};
 
 /// RSC5 resource types of GTA IV models.
 pub const TYPE_DRAWABLE: u32 = 110;
@@ -40,17 +46,17 @@ pub const TYPE_FRAGMENT: u32 = 112;
 
 const MAX_GEOMETRIES: u64 = 4096;
 
-fn ptr(res: &Resource, at: u64) -> Result<u64, ResourceError> {
+pub(super) fn ptr(res: &Resource, at: u64) -> Result<u64, ResourceError> {
     res.u32(at).map(u64::from)
 }
 
 /// A non-null pointer that lies inside the resource.
-fn valid(res: &Resource, p: u64) -> bool {
+pub(super) fn valid(res: &Resource, p: u64) -> bool {
     p != 0 && res.bytes(p, 1).is_ok()
 }
 
 /// A pointer list header (`{pointer, u16 count}`) as addresses.
-fn pointer_list(res: &Resource, header: u64) -> Result<Vec<u64>, ResourceError> {
+pub(super) fn pointer_list(res: &Resource, header: u64) -> Result<Vec<u64>, ResourceError> {
     let list = ptr(res, header)?;
     let count = res.u16(header + 4)? as u64;
     if count > MAX_GEOMETRIES {
@@ -159,7 +165,7 @@ fn read_geometry(res: &Resource, g: u64) -> Result<Mesh, ResourceError> {
     Ok(mesh)
 }
 
-fn read_models(res: &Resource, header: u64, out: &mut Vec<Mesh>) -> Result<(), ResourceError> {
+fn read_models(res: &Resource, header: u64, pieces: &Pieces, out: &mut Vec<Mesh>) -> Result<(), ResourceError> {
     for model in pointer_list(res, header)? {
         if model == 0 {
             continue;
@@ -167,12 +173,14 @@ fn read_models(res: &Resource, header: u64, out: &mut Vec<Mesh>) -> Result<(), R
         let geometries = pointer_list(res, model + 0x04)?;
         let mapping = ptr(res, model + 0x10)?;
         let skinned = res.u8(model + 0x15)? != 0;
+        let number = res.u8(model + 0x17)?;
         for (i, g) in geometries.into_iter().enumerate() {
             let mut mesh = read_geometry(res, g)?;
             mesh.shader = if mapping != 0 { res.u16(mapping + i as u64 * 2)? } else { 0 };
             if !skinned {
                 mesh.bone_indices.clear();
                 mesh.bone_weights.clear();
+                pieces.put(&mut mesh, number);
             }
             out.push(mesh);
         }
@@ -201,8 +209,29 @@ fn read_shader(res: &Resource, s: u64) -> Result<Shader, ResourceError> {
         if let Some(name) = texture_param(res, params + p * 4, types + p)? {
             shader.add_sampler(res.u32(hashes + p * 4).unwrap_or(0), name);
         }
+        if res.u32(hashes + p * 4).ok() == Some(joaat("matDiffuseColor")) && is_paint(shader.name_hash) {
+            shader.name_hash = paint_of(res, ptr(res, params + p * 4)?);
+        }
     }
     Ok(shader)
+}
+
+/// Vehicle paint: `gta_vehicle_paint1` to `…paint3` (with other textures, not other colours).
+fn is_paint(shader: u32) -> bool {
+    ["gta_vehicle_paint1", "gta_vehicle_paint2", "gta_vehicle_paint3"].iter().any(|n| joaat(n) == shader)
+}
+
+/// The paint shader that stands for the colour a vehicle's paint takes: its
+/// `matDiffuseColor` (at `colour`) says `2, n, n` for the vehicle's colour n.
+/// So `gta_vehicle_paint1` is always the first colour and `…paint2` the
+/// second, whichever of the three the file names; `…paint3` takes neither.
+fn paint_of(res: &Resource, colour: u64) -> u32 {
+    let value = |i: u64| res.u32(colour + i * 4).map(f32::from_bits).unwrap_or(0.0);
+    joaat(match (value(0), value(1)) {
+        (2.0, 1.0) => "gta_vehicle_paint1",
+        (2.0, 2.0) => "gta_vehicle_paint2",
+        _ => "gta_vehicle_paint3",
+    })
 }
 
 /// Where a shader's parameters are: data pointers, count, types, name hashes.
@@ -254,7 +283,7 @@ fn read_bone(res: &Resource, bones: u64, i: u64) -> Result<Bone, ResourceError> 
     })
 }
 
-fn read_skeleton(res: &Resource, s: u64) -> Result<Skeleton, ResourceError> {
+pub(in crate::model) fn read_skeleton(res: &Resource, s: u64) -> Result<Skeleton, ResourceError> {
     let bones = ptr(res, s)?;
     let count = res.u16(s + 0x14)? as u64;
     if !valid(res, bones) || count > 2048 {
@@ -267,18 +296,31 @@ fn read_skeleton(res: &Resource, s: u64) -> Result<Skeleton, ResourceError> {
     Ok(Skeleton { bones: out })
 }
 
-/// Reads the drawable structure at `p`.
+/// Reads the drawable structure at `p`. Pieces on bones of their own come in
+/// the drawable's space, bound to their bone.
 pub fn read_drawable(res: &Resource, p: u64) -> Result<Drawable, ResourceError> {
+    read_drawable_on(res, p, None, !is_skinned(res, p)?)
+}
+
+/// Reads the drawable at `p`, of the fragment child on bone `child` if given
+/// (in that bone's space); `named`: see [`Pieces`].
+pub(in crate::model) fn read_drawable_on(
+    res: &Resource,
+    p: u64,
+    child: Option<usize>,
+    named: bool,
+) -> Result<Drawable, ResourceError> {
     let mut d = Drawable { bounds_min: vec3(res, p + 0x20)?, bounds_max: vec3(res, p + 0x30)?, ..Default::default() };
     let skel = ptr(res, p + 0x0C)?;
     if valid(res, skel) {
         d.skeleton = read_skeleton(res, skel).ok();
     }
+    let pieces = Pieces::new(d.skeleton.as_ref(), child, named);
     let start = super::drawable::first_lod();
     for lod in (start..4).chain(0..start) {
         let header = ptr(res, p + 0x40 + lod * 4)?;
         if valid(res, header) {
-            read_models(res, header, &mut d.meshes)?;
+            read_models(res, header, &pieces, &mut d.meshes)?;
             if !d.meshes.is_empty() {
                 super::drawable::note_lod(lod);
                 break;
@@ -421,6 +463,25 @@ mod tests {
             gfx.put16(60 + i * 2, i as u16);
         }
         Resource { version: TYPE_DRAWABLE, system: m.0, graphics: gfx.0 }
+    }
+
+    #[test]
+    fn a_vehicles_paint_is_named_after_the_colour_it_takes() {
+        let named = |shader: &str, colour: [f32; 2]| {
+            let mut res = drawable();
+            let mut m = Mem(std::mem::take(&mut res.system));
+            m.put(0x140 + 0x28, joaat(shader));
+            m.0[0x1A8] = 1; // a vector
+            m.put(0x1B0, joaat("matDiffuseColor"));
+            m.putf(0x1C0, colour[0]);
+            m.putf(0x1C4, colour[1]);
+            res.system = m.0;
+            parse_wdr(&res).unwrap().shaders[0].name_hash
+        };
+        assert_eq!(named("gta_vehicle_paint3", [2.0, 1.0]), joaat("gta_vehicle_paint1"), "the taxi's body");
+        assert_eq!(named("gta_vehicle_paint1", [2.0, 2.0]), joaat("gta_vehicle_paint2"));
+        assert_eq!(named("gta_vehicle_paint1", [1.0, 1.0]), joaat("gta_vehicle_paint3"), "no colour of the vehicle");
+        assert_eq!(named("gta_vehicle_mesh", [2.0, 1.0]), joaat("gta_vehicle_mesh"));
     }
 
     #[test]

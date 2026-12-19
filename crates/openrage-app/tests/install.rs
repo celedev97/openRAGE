@@ -80,3 +80,24 @@ fn edits_go_to_mods_and_can_be_undone() {
     assert!(undo_last(&game).unwrap().is_none());
     assert!(matches!(vfs::resolve(&game, "update/update.rpf/data/a.txt", None).unwrap(), Node::ArchiveFile(..)));
 }
+
+#[test]
+fn a_read_only_game_archive_is_copied_as_an_editable_file() {
+    let game = fake_game("readonly");
+    let source = game.join("update/Update.rpf");
+    let mut perm = std::fs::metadata(&source).unwrap().permissions();
+    perm.set_readonly(true);
+    std::fs::set_permissions(&source, perm).unwrap();
+
+    let a = apply_at(&game, None, "update/update.rpf/data/a.txt", Op::Set(b"changed".to_vec()), "edit").unwrap();
+    assert!(a.created);
+    assert!(!std::fs::metadata(&a.path).unwrap().permissions().readonly());
+    assert_eq!(read(&game, "update/update.rpf/data/a.txt").unwrap(), b"changed");
+    // The game's own file stays as it was.
+    assert!(std::fs::metadata(&source).unwrap().permissions().readonly());
+
+    let mut perm = std::fs::metadata(&source).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&source, perm).unwrap();
+}

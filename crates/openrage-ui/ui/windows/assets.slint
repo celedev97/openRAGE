@@ -5,6 +5,7 @@
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { AccentButton, Arrow, Button, Chip, CopyLabel, CopyText, IconButton, LineEdit, Notice, Pill, Reveal, Spinner } from "../widgets.slint";
+import { TourOverlay } from "../components/tour.slint";
 
 export struct AssetCard {
     name: string,
@@ -294,6 +295,9 @@ component Card inherits Rectangle {
 
 // The DLC filter: a pill that opens a list of the DLC packs with their counts.
 component DlcPicker inherits Rectangle {
+    // The packs are GTA IV's episodes.
+    in property <bool> episodes;
+    property <string> all: root.episodes ? @tr("All episodes") : @tr("All DLCs");
     // Empty label: the base game.
     in property <[AssetChip]> dlcs;
     in property <int> total;
@@ -303,7 +307,7 @@ component DlcPicker inherits Rectangle {
     pure function name(label: string) -> string {
         label == "" ? @tr("Base game") : label
     }
-    property <string> current: root.selected <= 0 ? @tr("All DLCs") : root.name(root.dlcs[root.selected - 1].label);
+    property <string> current: root.selected <= 0 ? root.all : root.name(root.dlcs[root.selected - 1].label);
     height: 36px;
     width: row.preferred-width;
     border-radius: self.height / 2;
@@ -311,7 +315,7 @@ component DlcPicker inherits Rectangle {
     border-width: 1px;
     border-color: root.selected > 0 ? Theme.accent : transparent;
     accessible-role: combobox;
-    accessible-label: @tr("DLC pack");
+    accessible-label: root.episodes ? @tr("Episode") : @tr("DLC pack");
     accessible-value: root.current;
     accessible-action-default => { popup.show(); }
     ta := TouchArea {
@@ -362,7 +366,7 @@ component DlcPicker inherits Rectangle {
                         border-radius: Theme.radius-m;
                         background: i == root.selected ? Theme.accent-subtle : item.has-hover ? Theme.hover : transparent;
                         accessible-role: list-item;
-                        accessible-label: i == 0 ? @tr("All DLCs") : root.name(root.dlcs[i - 1].label);
+                        accessible-label: i == 0 ? root.all : root.name(root.dlcs[i - 1].label);
                         accessible-item-selected: i == root.selected;
                         accessible-action-default => { root.chosen(i); }
                         item := TouchArea {
@@ -374,7 +378,7 @@ component DlcPicker inherits Rectangle {
                             spacing: Theme.space-s;
                             Text {
                                 horizontal-stretch: 1;
-                                text: i == 0 ? @tr("All DLCs") : root.name(root.dlcs[i - 1].label);
+                                text: i == 0 ? root.all : root.name(root.dlcs[i - 1].label);
                                 vertical-alignment: center;
                                 overflow: elide;
                                 font-weight: i == root.selected ? 600 : 400;
@@ -403,6 +407,8 @@ export component AssetExplorer inherits Reveal {
     in property <int> total;
     in property <[AssetChip]> chips;
     in property <int> chip-selected;
+    // Whether the DLC packs are episodes (GTA IV).
+    in property <bool> episodes;
     // DLC packs (empty label: the base game) and the one chosen, 0 = all.
     in property <[AssetChip]> dlcs;
     in property <int> dlc-selected;
@@ -456,6 +462,21 @@ export component AssetExplorer inherits Reveal {
     in property <int> changed-pictures;
     callback render-again();
     callback render-changed();
+    // The guided tour of the asset lists (`assets` while it runs, "" otherwise) and its step; it was read to
+    // its end or skipped; no tour is to start on its own any more.
+    in-out property <string> tour;
+    in-out property <int> tour-index;
+    callback tour-done(string);
+    callback tour-all-off();
+    // The picture pack of the game: 0 nothing to say, 1 offered (asked once),
+    // 2 downloading (`pack-percent`), 3 failed (`pack-error`).
+    in property <int> pack-state;
+    in property <int> pack-percent;
+    in property <string> pack-error;
+    in property <string> pack-source;
+    callback pack-download();
+    callback pack-decline();
+    callback pack-dismiss();
     // The chip row's scroll position (0 or less).
     property <length> chips-offset;
     // The detail card: whether it has its room beside the grid and whether it is slid in.
@@ -488,6 +509,7 @@ export component AssetExplorer inherits Reveal {
         if key == "mass" { return @tr("Mass"); }
         if key == "gears" { return @tr("Gears"); }
         if key == "damage" { return @tr("Damage"); }
+        if key == "year" { return @tr("Year"); }
         if key == "clip" { return @tr("Clip size"); }
         if key == "range" { return @tr("Range"); }
         if key == "size" { return @tr("Size"); }
@@ -497,6 +519,7 @@ export component AssetExplorer inherits Reveal {
         if key == "signed" { return @tr("Signed"); }
         if key == "handling" { return @tr("Handling"); }
         if key == "model" { return @tr("Model file"); }
+        if key == "body" { return @tr("Base body"); }
         if key == "meta" { return @tr("Defined in"); }
         key
     }
@@ -574,6 +597,7 @@ export component AssetExplorer inherits Reveal {
                     alignment: center;
                     DlcPicker {
                         dlcs: root.dlcs;
+                        episodes: root.episodes;
                         total: root.total;
                         selected: root.dlc-selected;
                         chosen(i) => { root.dlc-chosen(i); }
@@ -582,7 +606,7 @@ export component AssetExplorer inherits Reveal {
                 VerticalLayout {
                     alignment: center;
                     // Gives way first when the detail column takes room.
-                    LineEdit {
+                    tour-search := LineEdit {
                         min-width: 160px;
                         preferred-width: 340px;
                         max-width: 340px;
@@ -591,6 +615,49 @@ export component AssetExplorer inherits Reveal {
                         accessible-label: @tr("Search by name or hash");
                         text <=> root.search;
                         edited(t) => { root.search-edited(t); }
+                    }
+                }
+            }
+            // The game's picture pack: offered once, then its download or what went wrong.
+            if root.pack-state > 0: HorizontalLayout {
+                padding-left: root.margin;
+                padding-right: root.margin;
+                spacing: Theme.space-m;
+                Notice {
+                    horizontal-stretch: 1;
+                    tone: root.pack-state == 3 ? Theme.danger : Theme.accent;
+                    text: root.pack-state == 1
+                        ? @tr("Preview pictures for this game can be downloaded from GitHub ({}). If you agree, OpenRAGE keeps them up to date by itself.", root.pack-source)
+                        : root.pack-state == 2 ? @tr("Downloading the preview pictures… {}%", root.pack-percent)
+                        : @tr("The preview pictures could not be downloaded: {}", root.pack-error);
+                }
+                if root.pack-state == 2: VerticalLayout {
+                    alignment: center;
+                    Spinner {
+                        width: 16px;
+                        height: 16px;
+                        indeterminate: true;
+                    }
+                }
+                if root.pack-state == 1 || root.pack-state == 3: VerticalLayout {
+                    alignment: center;
+                    AccentButton {
+                        text: root.pack-state == 3 ? @tr("Try again") : @tr("Download pictures");
+                        clicked => { root.pack-download(); }
+                    }
+                }
+                if root.pack-state == 1: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: @tr("No, thanks");
+                        clicked => { root.pack-decline(); }
+                    }
+                }
+                if root.pack-state == 3: VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: @tr("Not now");
+                        clicked => { root.pack-dismiss(); }
                     }
                 }
             }
@@ -872,6 +939,64 @@ export component AssetExplorer inherits Reveal {
                     }
                 }
             }
+        }
+    }
+
+    // The guided tour (Help → Tour of this view; once on its own the first time an asset list opens).
+    if root.tour == "assets": TourOverlay {
+        index <=> root.tour-index;
+        steps: [
+            {
+                icon: @image-url("../icons/search.svg"),
+                title: @tr("Find an asset"),
+                body: @tr("Narrow the list; the count beside the title shows how many match."),
+                points: [
+                    { label: @tr("Name or hash"), text: @tr("type it into the search") },
+                    { label: @tr("DLC"), text: @tr("the list beside it picks the base game or one pack") },
+                ],
+                x: tour-search.absolute-position.x, y: tour-search.absolute-position.y,
+                width: tour-search.width, height: tour-search.height,
+            },
+            {
+                icon: @image-url("../icons/filter.svg"),
+                title: @tr("Classes"),
+                body: @tr("The chips filter by class or type, with how many each holds."),
+                points: [
+                    { label: @tr("Mouse wheel"), text: @tr("scrolls a long row sideways") },
+                ],
+                x: chips-strip.absolute-position.x, y: chips-strip.absolute-position.y,
+                width: chips-strip.width, height: chips-strip.height,
+            },
+            {
+                icon: @image-url("../icons/view-large.svg"),
+                title: @tr("Cards"),
+                body: @tr("One card per asset; assets a mod changes are marked."),
+                points: [
+                    { label: @tr("Click"), text: @tr("its details") },
+                    { label: @tr("Double-click"), text: @tr("its model in the 3D viewer") },
+                    { label: @tr("Missing pictures"), text: @tr("the button at the top makes them") },
+                ],
+                x: grid.absolute-position.x, y: grid.absolute-position.y, width: grid.width, height: grid.height,
+            },
+            {
+                icon: @image-url("../icons/data.svg"),
+                title: @tr("The details"),
+                body: @tr("Numbers, where it is defined, handling or components."),
+                points: [
+                    { label: @tr("Open in 3D view"), text: @tr("look at the model") },
+                    { label: @tr("Show in File Explorer"), text: @tr("go to its files") },
+                    { label: @tr("Help → Tour of this view"), text: @tr("this tour again") },
+                ],
+                x: 0, y: 0, width: 0, height: 0,
+            },
+        ];
+        done => {
+            root.tour = "";
+            root.tour-done("assets");
+        }
+        all-off => {
+            root.tour = "";
+            root.tour-all-off();
         }
     }
 }

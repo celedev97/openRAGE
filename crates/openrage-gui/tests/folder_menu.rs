@@ -32,12 +32,7 @@ fn window(view_mode: i32) -> (AppWindow, Rc<RefCell<Vec<String>>>) {
         ListLine { header: -1, row: 0 },
         ListLine { header: -1, row: 1 },
     ])));
-    ui.set_tile_lines(ModelRc::new(VecModel::from(vec![TileLine {
-        header: -1,
-        start: 0,
-        count: 2,
-        headers_before: 0,
-    }])));
+    ui.set_tile_lines(ModelRc::new(VecModel::from(vec![TileLine { header: -1, start: 0, count: 2 }])));
     ui.set_file_selected(0);
     let actions = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&actions);

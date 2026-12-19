@@ -38,22 +38,31 @@ pub(super) fn read(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, tpath: &str) ->
 }
 
 /// Gives `model` its `own` dictionary and, while it still lacks textures, the ones above it.
+/// `read` gives a dictionary with the name the files know it by, which may be
+/// written otherwise (`hash_…`, another case) where it is named.
 pub(super) fn add_textures(
     model: &mut LoadedModel,
     own: Option<&str>,
     parents: &HashMap<String, String>,
-    read: &dyn Fn(&str) -> Option<TextureDictionary>,
+    read: &dyn Fn(&str) -> Option<(String, TextureDictionary)>,
 ) {
-    let mut next = own;
+    let mut next = own.map(str::to_owned);
     for depth in 0..DEEPEST {
-        let Some(txd) = next else { return };
+        let Some(txd) = next.take() else { return };
         if depth > 0 && !model.lacks_textures() {
             return;
         }
-        if let Some(dict) = read(txd) {
-            model.add_textures(format!("{txd}.ytd"), dict);
-        }
-        next = parents.get(txd).map(String::as_str);
+        let name = match read(&txd) {
+            Some((name, dict)) => {
+                let file = format!("{name}.ytd");
+                if !model.external.iter().any(|(n, _)| n.eq_ignore_ascii_case(&file)) {
+                    model.add_textures(file, dict);
+                }
+                name
+            }
+            None => txd,
+        };
+        next = super::find_named(parents, &name).map(|(_, parent)| parent.clone());
     }
 }
 
@@ -86,5 +95,55 @@ mod tests {
         };
         add_textures(&mut model, Some("a"), &parents, &read);
         assert_eq!(*asked.borrow(), ["a"]);
+    }
+
+    fn lacking(name: &str) -> LoadedModel {
+        use rage_formats::drawable::{Drawable, Shader, param};
+        let mut shader = Shader::default();
+        shader.samplers.push((param::DIFFUSE_SAMPLER, name.to_owned()));
+        shader.textures.push(name.to_owned());
+        let drawable = Drawable { name: "d".into(), shaders: vec![shader], ..Drawable::default() };
+        LoadedModel::from_drawables(vec![("d".into(), drawable)])
+    }
+
+    #[test]
+    fn the_dictionary_above_is_found_when_the_archetype_names_its_own_by_hash() {
+        let mut model = lacking("wall");
+        let parents = HashMap::from([("cs1_01".to_owned(), "cs1_shared".to_owned())]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |txd: &str| {
+            asked.borrow_mut().push(txd.to_owned());
+            let hash = rage_core::hash::joaat("cs1_01");
+            (txd == format!("hash_{hash:08X}")).then(|| ("cs1_01".to_owned(), empty()))
+        };
+        let own = format!("hash_{:08X}", rage_core::hash::joaat("cs1_01"));
+        add_textures(&mut model, Some(&own), &parents, &read);
+        assert_eq!(asked.borrow()[1], "cs1_shared", "followed under the name the files know");
+        assert_eq!(model.external.len(), 1);
+    }
+
+    #[test]
+    fn a_parent_named_in_another_case_is_followed() {
+        let mut model = lacking("wall");
+        let parents = HashMap::from([("hash_0a0b0c0d".to_owned(), "shared".to_owned())]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let read = |txd: &str| {
+            asked.borrow_mut().push(txd.to_owned());
+            None
+        };
+        add_textures(&mut model, Some("HASH_0A0B0C0D"), &parents, &read);
+        assert_eq!(*asked.borrow(), ["HASH_0A0B0C0D", "shared"]);
+    }
+
+    fn empty() -> TextureDictionary {
+        let layout = rage_formats::ytd::Layout::Rdr2;
+        TextureDictionary {
+            textures: Vec::new(),
+            errors: Vec::new(),
+            layout,
+            version: 0,
+            root: Vec::new(),
+            stored: Vec::new(),
+        }
     }
 }

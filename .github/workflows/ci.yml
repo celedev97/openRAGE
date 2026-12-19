@@ -119,6 +119,41 @@ jobs:
           rustup component add llvm-tools
           dev/check-windows-imports.sh target/debug/openrage.exe target/debug/openrage-gui.exe
 
+  # The fuzz targets (fuzz/) build with a nightly toolchain and still run
+  # cleanly on their seed inputs. This only replays the seeds, so it is quick
+  # and gives the same answer every time; real fuzzing runs locally (fuzz/README.md).
+  fuzz:
+    if: >-
+      (github.event_name != 'pull_request' || github.head_ref != 'develop'
+      || github.event.pull_request.head.repo.full_name != github.repository)
+      && needs.changes.outputs.code == 'true'
+    needs: changes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fuzz
+          workspaces: fuzz -> target
+      # The target is named because the prebuilt cargo-fuzz is a musl program and would
+      # build for musl, where the sanitizers do not work.
+      - run: cargo +nightly fuzz build -O --target x86_64-unknown-linux-gnu
+        working-directory: fuzz
+      - name: Replay the seed inputs
+        working-directory: fuzz
+        run: |
+          for target in $(cargo +nightly fuzz list); do
+            # A target without seeds (rpf8) only gets the empty input.
+            seeds=(); if [ -d "seeds/$target" ]; then seeds=("seeds/$target"); fi
+            cargo +nightly fuzz run -O --target x86_64-unknown-linux-gnu "$target" "${seeds[@]}" -- -runs=0
+          done
+
   # Test coverage (Linux), reported to Codacy. Runs the same tests as `test`
   # with coverage instrumentation; the upload needs the CODACY_PROJECT_TOKEN
   # secret, which pull requests from forks do not get, so it is skipped there.
@@ -150,7 +185,11 @@ jobs:
           workspaces: |
             . -> target
             plugins -> target
+      # The wrapper leaves the generated code of the windows out: instrumented, it takes more
+      # memory than the runner has.
       - run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+        env:
+          RUSTC_WRAPPER: ${{ github.workspace }}/dev/rustc-coverage.sh
       # The token only reaches the upload: the tests and the build scripts of
       # the dependencies run without it.
       - name: Is there a Codacy token?

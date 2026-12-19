@@ -40,6 +40,7 @@ fn car() -> Arc<ModelPreview> {
         name_hash: 0,
         textures: names.iter().map(|n| (*n).to_owned()).collect(),
         samplers: names.iter().map(|n| (param::DIFFUSE_TEX, (*n).to_owned())).collect(),
+        ..Default::default()
     };
     let d = Drawable { shaders: vec![shader], textures: Some(dictionary(&["badges"])), ..Default::default() };
     let mut loaded = LoadedModel::from_drawables(vec![("adder".into(), d)]);

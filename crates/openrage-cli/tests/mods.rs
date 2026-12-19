@@ -319,3 +319,19 @@ fn repack_of_something_that_is_no_archive_fails() {
     let out = s.run(&["repack", "common.rpf/data", "-o", &path_str(&s.path("x.rpf"))]).failure();
     assert_eq!(out.stderr, "error: common.rpf/data is not an archive\n");
 }
+
+#[test]
+fn an_edited_text_goes_back_into_its_table() {
+    let s = sandbox_with_files();
+    let (table, file) = ("common.rpf/text/american.gxt2", s.path("american.txt"));
+    s.run(&["text", table, "-o", &path_str(&file)]).success();
+    assert_eq!(s.run(&["text", table, "--import", &path_str(&file)]).success().lines(), ["No changes."]);
+
+    let text = std::fs::read_to_string(&file).unwrap().replace("Hello there", "Good morning");
+    std::fs::write(&file, text).unwrap();
+    s.run(&["text", table, "--import", &path_str(&file)]).success();
+    let back = s.run(&["text", "mods/common.rpf/text/american.gxt2"]).success();
+    assert!(back.stdout.contains("Good morning") && back.stdout.contains("Goodbye now"), "{}", back.stdout);
+    let out = s.run(&["text", "common.rpf/data/hello.txt", "--import", &path_str(&file)]);
+    assert!(out.stderr.contains("--import works for text tables"), "{}", out.stderr);
+}

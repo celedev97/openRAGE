@@ -24,6 +24,11 @@ use crate::{Backup, CommitStats, RpfError};
 const MAGIC: u32 = 0xA94E_2A52;
 const BLOCK: u64 = 2048;
 const HEADER: u64 = 20;
+/// Set in the size field of resources (it then holds the resource's flags).
+const RESOURCE_SIZE: u32 = 0xC000_0000;
+/// Set in the padding field of every resource in the game's own archives and of
+/// no plain file. Without it the game refuses the resource ("Invalid resource detected").
+const RESOURCE_PAD: u16 = 0x2000;
 
 /// One change to an image archive. Names are matched ignoring ASCII case.
 #[derive(Debug, Clone)]
@@ -107,8 +112,12 @@ fn parse_items(toc: &[u8], count: usize, path: &Path) -> Result<Vec<Item>, RpfEr
     Ok(items)
 }
 
-/// An entry for new data.
-fn item_for(name: &str, data: Vec<u8>) -> Result<Item, RpfError> {
+/// An entry for new data. Extracted resources still have the padding to whole
+/// blocks behind them; it goes, as the entry says how much there is.
+fn item_for(name: &str, mut data: Vec<u8>) -> Result<Item, RpfError> {
+    if let Some(len) = resource_len(&data) {
+        data.truncate(len);
+    }
     let blocks = (data.len() as u64).div_ceil(BLOCK);
     if blocks > u16::MAX as u64 {
         return Err(RpfError::BadPath(
@@ -116,9 +125,9 @@ fn item_for(name: &str, data: Vec<u8>) -> Result<Item, RpfError> {
         ));
     }
     let pad = (blocks * BLOCK - data.len() as u64) as u16;
-    let (size, kind) = match data.get(0..12) {
-        Some(h) if &h[0..4] == b"RSC\x05" => (word(h, 8) | 0xC000_0000, word(h, 4)),
-        _ => (data.len() as u32, 0),
+    let (size, kind, pad) = match data.get(0..12) {
+        Some(h) if &h[0..4] == b"RSC\x05" => (word(h, 8) | RESOURCE_SIZE, word(h, 4), pad | RESOURCE_PAD),
+        _ => (data.len() as u32, 0, pad),
     };
     Ok(Item { name: name.to_owned(), size, kind, block: None, blocks: blocks as u16, pad, data: Some(data) })
 }
@@ -151,6 +160,10 @@ pub fn commit_img_with(
 ) -> Result<CommitStats, RpfError> {
     let (mut file, old_len) = open_for_edit(path)?;
     let (mut items, old_toc_end) = read_items(&file, path, key)?;
+    // Archives edited by OpenRAGE 0.8 and older lack the bit: the next edit repairs them.
+    for it in items.iter_mut().filter(|i| i.size & RESOURCE_SIZE == RESOURCE_SIZE) {
+        it.pad |= RESOURCE_PAD;
+    }
     for edit in edits {
         apply_edit(&mut items, edit)?;
     }
@@ -268,6 +281,44 @@ fn write_header_and_table(file: &mut File, items: &[Item], new_len: u64) -> Resu
 /// Like [`commit_img_with`], returning the backup.
 pub fn commit_img(path: &Path, key: Option<&Gta4Key>, edits: &[ImgEdit]) -> Result<(Backup, CommitStats), RpfError> {
     keeping_backup(|before| commit_img_with(path, key, edits, before))
+}
+
+/// Larger resources are not unpacked to find their end (none of the game's is near it).
+const MAX_RESOURCE: usize = 1 << 28;
+
+/// Bytes of a stored resource without the padding behind it.
+fn resource_len(data: &[u8]) -> Option<usize> {
+    let (_, flags) = rage_resource::rsc5_header(data)?;
+    let (system, graphics) = rage_resource::rsc5_sizes(flags);
+    if system + graphics > MAX_RESOURCE {
+        return None;
+    }
+    let mut inflate = flate2::Decompress::new(true);
+    let mut out = vec![0u8; system + graphics + 1];
+    let status = inflate.decompress(&data[12..], &mut out, flate2::FlushDecompress::Finish).ok()?;
+    (status == flate2::Status::StreamEnd).then_some(12 + inflate.total_in() as usize)
+}
+
+/// The table entry this editor writes for each entry's data, compared with the
+/// stored one (used to check the writer against the game's archives). Returns the
+/// number of entries and the names of those that differ.
+pub fn check_table(path: &Path, key: Option<&Gta4Key>) -> Result<(usize, Vec<String>), RpfError> {
+    let file = File::open(path)?;
+    let (items, _) = read_items(&file, path, key)?;
+    let mut differ = Vec::new();
+    for it in &items {
+        let mut data = vec![0u8; it.blocks as usize * BLOCK as usize];
+        read_exact_at(&file, &mut data, it.block.expect("stored") as u64 * BLOCK)?;
+        let resource = it.size & RESOURCE_SIZE == RESOURCE_SIZE;
+        let len = if resource { resource_len(&data) } else { Some(it.size as usize) };
+        let written = len.filter(|l| *l <= data.len()).and_then(|l| item_for(&it.name, data[..l].to_vec()).ok());
+        // The kind of other files is whatever was in the memory of the game's tool.
+        let fields = |i: &Item| (i.size, if resource { i.kind } else { 0 }, i.blocks, i.pad);
+        if written.is_none_or(|w| fields(&w) != fields(it)) {
+            differ.push(it.name.clone());
+        }
+    }
+    Ok((items.len(), differ))
 }
 
 #[cfg(test)]

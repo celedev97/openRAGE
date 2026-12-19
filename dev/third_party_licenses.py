@@ -35,9 +35,20 @@ def about_json() -> dict:
     return json.loads(out)
 
 
+VENDOR = ROOT / "vendor"
+
+
+def is_own(package: dict) -> bool:
+    """Tell whether a crate is one of OpenRAGE's own, from a local path outside vendor/."""
+    # vendor/ holds patched third-party copies ([patch.crates-io] in Cargo.toml).
+    if package["source"] is not None:
+        return False
+    return not Path(package["manifest_path"]).resolve().is_relative_to(VENDOR)
+
+
 def collect(about: dict) -> dict:
     """Licence texts (deduplicated) and the crates that use them, without
-    OpenRAGE's own crates and without local paths."""
+    OpenRAGE's own crates."""
     texts, uses = licence_texts(about)
     crates = third_party_crates(about, uses)
     return {"crates": crates, "licenses": keep_used_texts(crates, texts)}
@@ -57,18 +68,18 @@ def licence_texts(about: dict) -> tuple[list[dict], dict[str, list[int]]]:
             texts.append({"id": lic["id"], "name": lic["name"], "text": text})
         for used in lic["used_by"]:
             crate = used["crate"]
-            if crate["source"] is None:
+            if is_own(crate):
                 continue
             uses.setdefault(crate["id"], []).append(index[key])
     return texts, uses
 
 
 def third_party_crates(about: dict, uses: dict[str, list[int]]) -> list[dict]:
-    """The crates that do not come from a local path, sorted by name."""
+    """The crates that are not OpenRAGE's own, sorted by name."""
     crates = []
     for entry in about["crates"]:
         pkg = entry["package"]
-        if pkg["source"] is None:
+        if is_own(pkg):
             continue
         crates.append(
             {

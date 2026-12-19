@@ -159,7 +159,7 @@ pub(crate) fn start_video_preview(ui: &AppWindow, vpath: String, info: Meta, gen
 fn preview_event(ui: &AppWindow, event: Event, mut meta: Meta) {
     match event {
         Event::Opened(rows, image, video) => {
-            ui.set_preview_loading(false);
+            preview_loaded(ui);
             meta.extend(rows);
             set_meta(ui, &meta);
             ui.set_preview_image(slint::Image::from_rgba8(image));
@@ -186,7 +186,7 @@ fn preview_event(ui: &AppWindow, event: Event, mut meta: Meta) {
         Event::Picture(image) => ui.set_preview_image(slint::Image::from_rgba8(image)),
         Event::Failed(e) => {
             meta.push(kv("Error", e));
-            ui.set_preview_loading(false);
+            preview_loaded(ui);
             with_app(|a| a.play_when_ready = false);
             set_meta(ui, &meta);
         }

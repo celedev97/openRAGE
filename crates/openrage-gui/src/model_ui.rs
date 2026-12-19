@@ -31,7 +31,7 @@ pub(crate) fn start_model_preview(ui: &AppWindow, vpath: String, info: Meta, gen
             if counter.load(Ordering::SeqCst) != generation {
                 return;
             }
-            ui.set_preview_loading(false);
+            preview_loaded(&ui);
             match result {
                 Ok(m) => {
                     let mut meta = info.clone();
@@ -168,24 +168,33 @@ pub(crate) fn open_model_with_animation(ui: &AppWindow, model: String, ycd: Stri
 pub(crate) fn open_model(ui: &AppWindow, model: String, ycd: Option<String>) {
     let Some((game_dir, keys)) = with_app(|a| a.game_dir.clone().map(|d| (d, a.keys.clone()))) else { return };
     ui.set_status(format!("Opening {model} …").into());
+    // The user opened the animation, so that is what is said to be opening.
+    let loading = loading::file(ui, ycd.as_deref().unwrap_or(&model));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let result = load_model_preview(&game_dir, keys, &model);
-        let _ = weak.upgrade_in_event_loop(move |ui| match result {
-            Ok(m) => {
-                let name = model.rsplit('/').next().unwrap_or(&model).to_owned();
-                let (icon, tint) = badges::icon(&name, ItemKind::Resource);
-                let labels = viewer::Labels {
-                    heading: name,
-                    path: model.clone(),
-                    icon: icon.into(),
-                    tint,
-                    rows: ModelRc::default(),
-                };
-                viewer::open_with(&ui, viewer::Content::Model(Arc::new(m)), labels, ycd);
-                ui.set_status(SharedString::new());
+        let result = load_model_preview(&game_dir, keys.clone(), &model);
+        // A cutscene's animation is large: read here, not when the window opens.
+        let animation = ycd
+            .filter(|_| result.is_ok())
+            .map(|vpath| viewer::Animation { dict: openrage_app::anim::load_clips(&game_dir, keys, &vpath), vpath });
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            let _loading = loading;
+            match result {
+                Ok(m) => {
+                    let name = model.rsplit('/').next().unwrap_or(&model).to_owned();
+                    let (icon, tint) = badges::icon(&name, ItemKind::Resource);
+                    let labels = viewer::Labels {
+                        heading: name,
+                        path: model.clone(),
+                        icon: icon.into(),
+                        tint,
+                        rows: ModelRc::default(),
+                    };
+                    viewer::open_with(&ui, viewer::Content::Model(Arc::new(m)), labels, animation);
+                    ui.set_status(SharedString::new());
+                }
+                Err(e) => show_error(&ui, format!("Cannot open {model}: {e:#}")),
             }
-            Err(e) => show_error(&ui, format!("Cannot open {model}: {e:#}")),
         });
     });
 }
@@ -196,7 +205,8 @@ pub(crate) fn open_model(ui: &AppWindow, model: String, ycd: Option<String>) {
 /// animations without a named vehicle; they are ranked by how many of the
 /// animated bones their skeletons have.
 pub(crate) fn suggest_models(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, profile: &suggest::Profile) -> Vec<String> {
-    if is_gta4_dir(game_dir) {
+    let game = openrage_app::detect::game_of(game_dir, &["gta4", "rdr2"]);
+    if game == Some(Game::Gta4) {
         let tags: std::collections::HashSet<u16> =
             profile.animations.iter().flat_map(|(t, _)| t.iter().copied()).collect();
         return openrage_app::gta4::animation_models(game_dir, &tags);
@@ -207,7 +217,7 @@ pub(crate) fn suggest_models(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, profi
     let named = named_models(&index, profile);
     let mut candidates: Vec<suggest::Candidate> = Vec::new();
     let mut load: Vec<String> = named.clone();
-    if is_rdr2_dir(game_dir) {
+    if game == Some(Game::Rdr2) {
         candidates.extend(rdr2_ped_candidates(&index, game_dir, profile));
     } else if let Some(animal) = &profile.animal {
         load.extend(search_paths(&index, &format!("a_c_{animal}"), 160).into_iter().filter(|v| v.ends_with(".ydd")));
@@ -440,11 +450,13 @@ pub(crate) fn open_viewer(ui: &AppWindow) {
             return;
         }
     } else if ui.get_has_image() {
-        viewer::open(ui, viewer::Content::Image(ui.get_preview_image()));
+        let texture = with_app(|a| preview::image::TextureFile::selected(a));
+        viewer::open(ui, viewer::Content::Image(ui.get_preview_image(), texture));
         return;
     }
     if ui.get_preview_loading() {
         with_app(|a| a.pending_viewer = true);
+        opens_when_loaded(ui);
         ui.set_status("The viewer opens when the preview has loaded…".into());
     }
 }
@@ -473,6 +485,7 @@ pub(crate) fn save_scene_glb(
         else {
             return;
         };
+        let _loading = loading::begin_in(&main, loading::Kind::Work);
         let refs: Vec<(&openrage_app::models::LoadedModel, &openrage_app::models::Look, &[rage_formats::math::Mat4])> =
             items.iter().map(|(p, l, t)| (&p.loaded, l, t.as_slice())).collect();
         let result = openrage_app::models::scene_to_glb(&stem, &refs, center)
@@ -509,6 +522,7 @@ pub(crate) fn save_glb_with(
         else {
             return;
         };
+        let _loading = loading::begin_in(&main, loading::Kind::Work);
         let mut result = write_glb(&model, options, &path);
         if let Some(c) = collision.filter(|_| result.is_ok()) {
             let stem = path.file_stem().map_or_else(|| model.name.clone(), |s| s.to_string_lossy().into_owned());
@@ -534,24 +548,49 @@ fn write_glb(
     std::fs::write(path, glb).map_err(|e| e.to_string())
 }
 
+/// A format the pictures of a viewer are saved in.
+struct PictureFormat {
+    /// The title of the file dialog.
+    title: &'static str,
+    name: &'static str,
+    extension: &'static str,
+}
+
+const PNG: PictureFormat = PictureFormat { title: "Export to PNG", name: "PNG image", extension: "png" };
+const DDS: PictureFormat = PictureFormat { title: "Export to DDS", name: "DDS texture", extension: "dds" };
+
 /// Asks for a file name and saves an image shown in a viewer as PNG.
 pub(crate) fn save_png_image(img: &slint::Image, name: String, main: Weak<AppWindow>) {
     let Some(pixels) = img.to_rgba8() else { return };
     let (w, h) = (pixels.width(), pixels.height());
     let rgba = pixels.as_bytes().to_vec();
+    save_picture(&PNG, name, main, move || rage_formats::png(w, h, &rgba).map_err(|e| e.to_string()));
+}
+
+/// Asks for a file name and saves the texture shown in a viewer as DDS: the game's format, with all its mipmaps.
+pub(crate) fn save_dds_texture(texture: preview::image::TextureFile, name: String, main: Weak<AppWindow>) {
+    save_picture(&DDS, name, main, move || texture.dds());
+}
+
+/// Asks for a file name for a picture of this format and writes what `data` makes there.
+fn save_picture(
+    format: &'static PictureFormat,
+    name: String,
+    main: Weak<AppWindow>,
+    data: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+) {
     std::thread::spawn(move || {
         let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_owned();
         let Some(path) = rfd::FileDialog::new()
-            .set_title("Save PNG")
-            .set_file_name(format!("{stem}.png"))
-            .add_filter("PNG image", &["png"])
+            .set_title(format.title)
+            .set_file_name(format!("{stem}.{}", format.extension))
+            .add_filter(format.name, &[format.extension])
             .save_file()
         else {
             return;
         };
-        let result = rage_formats::png(w, h, &rgba)
-            .map_err(|e| e.to_string())
-            .and_then(|png| std::fs::write(&path, png).map_err(|e| e.to_string()));
+        let _loading = loading::begin_in(&main, loading::Kind::Work);
+        let result = data().and_then(|data| std::fs::write(&path, data).map_err(|e| e.to_string()));
         let msg = match result {
             Ok(()) => format!("Saved {}", path.display()),
             Err(e) => failed(format!("Saving failed: {e}")),
@@ -576,111 +615,169 @@ pub(crate) fn is_gta6_clips(lower: &str) -> bool {
 }
 
 /// What kind of animation a clip dictionary holds, for its preview.
-fn clip_kind(gta6: bool, gta4: bool, profile: &suggest::Profile) -> String {
+fn clip_kind(gta6: bool, game: Option<Game>, profile: &suggest::Profile) -> String {
     if gta6 {
         "GTA VI animation".to_owned()
-    } else if gta4 {
+    } else if game == Some(Game::Gta4) {
         "GTA IV animation".to_owned()
     } else {
         profile.describe()
     }
 }
 
-/// Selecting a `.ycd` (or `.wad`, `.#cd`, `.#ad`): its clips and (found in the background) the models it fits.
+/// What was found out about a clip dictionary: facts for the info panel and the models it can be played on.
+struct ClipFacts {
+    info: Meta,
+    models: Vec<String>,
+}
+
+/// A double-clicked clip dictionary that opens as soon as its models are found.
+pub(crate) struct ClipOpening {
+    vpath: String,
+    /// Keeps the window saying that the file is opening.
+    _loading: loading::Loading,
+}
+
+/// Reads a clip dictionary and looks for the models it fits (slow: runs off the UI thread).
+fn clip_facts(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str) -> anyhow::Result<ClipFacts> {
+    let dict = openrage_app::anim::load_clips(game_dir, keys.clone(), vpath)?;
+    let profile = suggest::Profile::new(vpath, &dict);
+    let mut info = vec![kv("Clips", dict.clips.len()), kv("Animations", dict.animations.len())];
+    // The kinds are told apart by GTA V's bone tags. GTA VI names bones by hash:
+    // its fitting models are the skeletons that have the bones the animations move.
+    let gta6 = is_gta6_clips(&vpath.to_ascii_lowercase());
+    info.push(kv("Kind", clip_kind(gta6, openrage_app::detect::game_of(game_dir, &["gta4"]), &profile)));
+    let names: Vec<&str> = dict.clips.iter().take(12).map(|c| c.name.as_str()).collect();
+    let more = if dict.clips.len() > 12 { ", …" } else { "" };
+    info.push(kv("Clips", format!("{}{more}", names.join(", "))));
+    info.push(note("Pick a model to play the animation on it; double-click the file opens the first."));
+    let models = if gta6 {
+        openrage_app::gta6_models::animation_models(game_dir, vpath, &dict)
+    } else {
+        suggest_models(game_dir, keys, &profile)
+    };
+    Ok(ClipFacts { info, models })
+}
+
+/// Selecting a `.ycd` (or `.wad`, `.#cd`, `.#ad`): its clips and the models it fits, both found in the background.
 pub(crate) fn show_clip_dictionary(ui: &AppWindow, vpath: String, mut info: Meta) {
-    match load_clip_dictionary(&vpath) {
-        Ok(dict) => {
-            let profile = suggest::Profile::new(&vpath, &dict);
-            info.push(kv("Clips", dict.clips.len()));
-            info.push(kv("Animations", dict.animations.len()));
-            // The kinds are told apart by GTA V's bone tags. GTA VI names bones by hash:
-            // its fitting models are the skeletons that have the bones the animations move.
-            let gta6 = is_gta6_clips(&vpath.to_ascii_lowercase());
-            let gta4 = with_app(|a| a.game_dir.as_deref().is_some_and(is_gta4_dir));
-            info.push(kv("Kind", clip_kind(gta6, gta4, &profile)));
-            let names: Vec<&str> = dict.clips.iter().take(12).map(|c| c.name.as_str()).collect();
-            let more = if dict.clips.len() > 12 { ", …" } else { "" };
-            info.push(kv("Clips", format!("{}{more}", names.join(", "))));
-            info.push(note("Pick a model to play the animation on it; double-click the file opens the first."));
-            set_meta(ui, &info);
-            ui.set_suggest_title("Looking for fitting models…".into());
-            ui.set_suggest_icon("model".into());
-            ui.set_suggestions(ModelRc::default());
-            ui.set_suggest_pending(true);
-            let Some((game_dir, keys)) = with_app(|a| {
-                a.suggestions.clear();
-                a.suggest_ycd = vpath.clone();
-                a.suggest_pending = true;
-                a.game_dir.clone().map(|d| (d, a.keys.clone()))
-            }) else {
-                return;
-            };
-            let weak = ui.as_weak();
-            std::thread::spawn(move || {
-                let models = if gta6 {
-                    openrage_app::gta6_models::animation_models(&game_dir, &vpath, &dict)
-                } else {
-                    suggest_models(&game_dir, keys, &profile)
-                };
-                let _ = weak.upgrade_in_event_loop(move |ui| {
-                    // Another file may have been selected meanwhile.
-                    if !with_app(|a| a.suggest_ycd == vpath) {
-                        return;
-                    }
-                    let rows: Vec<ClipRow> = models
-                        .iter()
-                        .map(|m| {
-                            let (dir, name) = m.rsplit_once('/').unwrap_or(("", m));
-                            ClipRow { name: name.into(), info: dir.into() }
-                        })
-                        .collect();
-                    ui.set_suggest_title(
-                        if rows.is_empty() {
-                            "No fitting models found (the search index may still be building).".to_owned()
-                        } else {
-                            format!("{} fitting models, best first — click one to play the animation", rows.len())
-                        }
-                        .into(),
-                    );
-                    ui.set_suggestions(ModelRc::new(VecModel::from(rows)));
-                    ui.set_suggest_pending(false);
-                    let first = models.first().cloned();
-                    let open = with_app(|a| {
-                        a.suggestions = models;
-                        a.suggest_pending = false;
-                        std::mem::take(&mut a.play_when_ready)
-                    });
-                    // The file was double-clicked while the models were looked for.
-                    match first {
-                        Some(model) if open => open_model_with_animation(&ui, model, vpath),
-                        None if open => clip_dictionary_without_model(&ui),
-                        _ => {}
-                    }
-                });
-            });
+    let opened = with_app(|a| a.game_dir.is_some());
+    if !opened {
+        info.push(kv("Error", "no game folder"));
+        set_meta(ui, &info);
+        return;
+    }
+    set_meta(ui, &info);
+    ui.set_suggest_title("Looking for fitting models…".into());
+    ui.set_suggest_icon("model".into());
+    ui.set_suggestions(ModelRc::default());
+    ui.set_suggest_pending(true);
+    with_app(|a| {
+        a.suggestions.clear();
+        a.suggest_ycd = vpath.clone();
+        a.suggest_pending = true;
+    });
+    look_at_clips(ui, vpath, info);
+}
+
+/// Double click on a clip dictionary: plays it on the first model it fits, once that is known.
+pub(crate) fn open_clip_dictionary(ui: &AppWindow, vpath: String) {
+    let (first, looking) = with_app(|a| {
+        let shown = a.suggest_ycd == vpath;
+        (a.suggestions.first().filter(|_| shown).cloned(), shown && a.suggest_pending)
+    });
+    if let Some(model) = first {
+        open_model_with_animation(ui, model, vpath);
+        return;
+    }
+    if with_app(|a| a.game_dir.is_none()) {
+        show_error(ui, "Cannot open the animation: no game folder is open".into());
+        return;
+    }
+    // Clicked again while it opens: it is on its way.
+    if with_app(|a| a.clip_opening.as_ref().is_some_and(|o| o.vpath == vpath)) {
+        return;
+    }
+    ui.set_status("Looking for a model to play the animation on…".into());
+    let opening = ClipOpening { vpath: vpath.clone(), _loading: loading::file(ui, &vpath) };
+    with_app(|a| a.clip_opening = Some(opening));
+    // Not looked at yet (a search hit is looked up in its folder first), or nothing was found: look (again).
+    if !looking {
+        look_at_clips(ui, vpath, Meta::new());
+    }
+}
+
+/// Reads a clip dictionary in the background; then shows what was found if it is (still) selected, and opens it if
+/// it was double-clicked.
+fn look_at_clips(ui: &AppWindow, vpath: String, info: Meta) {
+    let Some((game_dir, keys)) = with_app(|a| a.game_dir.clone().map(|d| (d, a.keys.clone()))) else { return };
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        // A panic over a damaged file must not leave it opening for ever.
+        let facts = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| clip_facts(&game_dir, keys, &vpath)))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the file could not be read")));
+        let _ = weak.upgrade_in_event_loop(move |ui| clips_looked_at(&ui, &game_dir, &vpath, info, facts));
+    });
+}
+
+fn clips_looked_at(ui: &AppWindow, game_dir: &Path, vpath: &str, info: Meta, facts: anyhow::Result<ClipFacts>) {
+    // Another file may have been selected meanwhile, or the same one again, which is looked at anew.
+    if with_app(|a| a.suggest_ycd == vpath && a.suggest_pending) && !info.is_empty() {
+        show_clip_facts(ui, info, &facts);
+    }
+    let opening = with_app(|a| {
+        let same_game = a.game_dir.as_deref() == Some(game_dir);
+        a.clip_opening.take_if(|o| o.vpath == vpath).filter(|_| same_game)
+    });
+    // Dropped at the end, when the model has taken over saying that the file opens.
+    let Some(_opening) = opening else { return };
+    let name = vpath.rsplit('/').next().unwrap_or(vpath);
+    match facts {
+        Ok(ClipFacts { models, .. }) => match models.into_iter().next() {
+            Some(model) => open_model_with_animation(ui, model, vpath.to_owned()),
+            None => show_error(
+                ui,
+                format!("No model to play {name} on was found (the search index may still be building)."),
+            ),
+        },
+        Err(e) => show_error(ui, format!("Cannot open {name}: {e:#}")),
+    }
+}
+
+/// The info panel and the list of models of the selected clip dictionary.
+fn show_clip_facts(ui: &AppWindow, mut info: Meta, facts: &anyhow::Result<ClipFacts>) {
+    ui.set_suggest_pending(false);
+    with_app(|a| a.suggest_pending = false);
+    let models = match facts {
+        Ok(facts) => {
+            info.extend(facts.info.iter().cloned());
+            facts.models.clone()
         }
         Err(e) => {
             info.push(kv("Error", format!("{e:#}")));
             set_meta(ui, &info);
+            ui.set_suggest_title(SharedString::new());
+            return;
         }
-    }
-}
-
-/// Says in the status bar why double-clicking the selected clip dictionary
-/// opens nothing: it cannot be read, or no model fits it.
-pub(crate) fn clip_dictionary_without_model(ui: &AppWindow) {
-    let selected = with_app(|a| {
-        let l = a.listing.as_ref()?;
-        Some(browser::join(&l.vpath, &l.items[a.selected?].name))
-    });
-    let Some(vpath) = selected else { return };
-    let name = vpath.rsplit('/').next().unwrap_or(&vpath);
-    match load_clip_dictionary(&vpath) {
-        Ok(_) => {
-            show_error(ui, format!("No model to play {name} on was found (the search index may still be building)."))
+    };
+    set_meta(ui, &info);
+    let rows: Vec<ClipRow> = models
+        .iter()
+        .map(|m| {
+            let (dir, name) = m.rsplit_once('/').unwrap_or(("", m));
+            ClipRow { name: name.into(), info: dir.into() }
+        })
+        .collect();
+    ui.set_suggest_title(
+        if rows.is_empty() {
+            "No fitting models found (the search index may still be building).".to_owned()
+        } else {
+            format!("{} fitting models, best first — click one to play the animation", rows.len())
         }
-        Err(e) => show_error(ui, format!("Cannot open {name}: {e:#}")),
-    }
+        .into(),
+    );
+    ui.set_suggestions(ModelRc::new(VecModel::from(rows)));
+    with_app(|a| a.suggestions = models);
 }
 
 /// Files whose name contains `query` and ends with `extension`, from the search index.

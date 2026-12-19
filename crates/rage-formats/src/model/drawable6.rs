@@ -496,7 +496,7 @@ impl<'a> Reader<'a> {
                 samplers.extend(others.map(|(name, key)| (*name, texture_name(*key))));
                 samplers.extend(terrain_atlas(&bound));
                 let textures = base.map(|(_, key)| texture_name(*key)).into_iter().collect();
-                Ok(Shader { name_hash, textures, samplers })
+                Ok(Shader { name_hash, textures, samplers, ..Default::default() })
             })
             .collect()
     }

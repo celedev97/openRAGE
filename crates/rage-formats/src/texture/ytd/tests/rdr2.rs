@@ -1,11 +1,8 @@
 use rage_resource::Resource;
 
 use super::support::{Mem, SYS, Spec, dictionary};
-use crate::texture::ytd::{
-    Layout, VERSION_LEGACY, VERSION_RDR2, fit_single_level_pitch, parse_rdr2, parse_rdr2_at, rdr2_block_count,
-    rdr2_level_grid,
-};
-use crate::texture::{Dimension, Format};
+use crate::texture::ytd::{Layout, VERSION_LEGACY, VERSION_RDR2, parse_rdr2, parse_rdr2_at, rdr2_reserved_blocks};
+use crate::texture::{Dimension, Format, Texture};
 
 /// A texture of a synthetic RDR2 dictionary.
 struct R2 {
@@ -60,25 +57,35 @@ fn dictionary_of(textures: &[R2]) -> Resource {
     m.resource(VERSION_RDR2)
 }
 
-#[test]
-fn level_grids_hold_real_and_padded_block_counts() {
-    assert_eq!(rdr2_level_grid(Format::BC1_UNORM, 4, 4, 1, 0), Some([1, 1, 8, 8]));
-    assert_eq!(rdr2_level_grid(Format::BC1_UNORM, 20, 12, 1, 0), Some([5, 3, 8, 8]));
-    assert_eq!(rdr2_level_grid(Format::BC1_UNORM, 20, 12, 3, 1), Some([3, 2, 8, 8]));
-    assert_eq!(rdr2_level_grid(Format::B8G8R8A8_UNORM, 20, 3, 1, 0), Some([20, 3, 24, 8]));
-    assert_eq!(rdr2_level_grid(Format::R8_UNORM, 20, 3, 1, 0), Some([20, 3, 32, 16]));
-    assert_eq!(rdr2_level_grid(Format(200), 4, 4, 1, 0), None);
+fn shape(format: Format, (width, height, depth): (u32, u32, u32), levels: u32) -> Texture {
+    let dimension = Dimension::Texture2D;
+    Texture { name: "t".into(), width, height, depth, levels, format, dimension, usage: 0, data: Vec::new() }
 }
 
 #[test]
-fn block_counts_sum_all_levels_and_fail_for_unknown_formats() {
-    assert_eq!(rdr2_block_count(Format::BC1_UNORM, 4, 4, 1), Some(64));
-    assert_eq!(rdr2_block_count(Format::BC1_UNORM, 4, 4, 0), Some(0));
-    assert_eq!(rdr2_block_count(Format(200), 4, 4, 2), None);
+fn textures_reserve_the_blocks_their_graphics_memory_layout_takes() {
+    let reserved = |format, size, levels| rdr2_reserved_blocks(&shape(format, size, levels));
+    // One 4×4 block in a grid of 8×8.
+    assert_eq!(reserved(Format::BC1_UNORM, (4, 4, 1), 1), Some(64));
+    // Values of textures of the game.
+    assert_eq!(reserved(Format::BC7_UNORM, (368, 512, 1), 1), Some(196_608 / 16));
+    assert_eq!(reserved(Format::A8_UNORM, (100, 100, 1), 1), Some(13_312));
+    assert_eq!(reserved(Format::BC3_UNORM, (512, 512, 1), 10), Some(354_304 / 16));
+    assert_eq!(reserved(Format::R8G8B8A8_UNORM_SRGB, (18, 29, 16), 1), Some(49_152 / 4));
+    assert_eq!(reserved(Format::BC1_UNORM, (540, 540, 10), 1), Some(1_479_680 / 8));
+    assert_eq!(reserved(Format::BC1_UNORM, (256, 256, 1), 7), Some(5632));
+    assert_eq!(reserved(Format::BC3_UNORM, (128, 128, 1), 6), Some(1536));
+    assert_eq!(reserved(Format::BC3_UNORM_SRGB, (1024, 256, 1), 7), Some(22_016));
+    assert_eq!(reserved(Format::BC7_UNORM, (1920, 1080, 1), 1), Some(130_560));
+    assert_eq!(reserved(Format::A8_UNORM, (4, 4, 1), 1), Some(256));
+    assert_eq!(reserved(Format::B8G8R8A8_UNORM, (128, 128, 1), 4), Some(0x5500));
+    // With mip levels, the slices are rounded up to a power of two too.
+    assert_eq!(reserved(Format::BC1_UNORM, (64, 64, 1228), 5), Some(8_388_608 / 8));
+    assert_eq!(reserved(Format(200), (4, 4, 1), 1), None);
 }
 
 #[test]
-fn a_single_block_texture_is_repacked_from_its_padded_grid() {
+fn the_pixels_are_the_first_bytes_of_the_reserved_space() {
     let dict = parse_rdr2(&dictionary_of(&[R2::default()])).unwrap();
     assert!(dict.errors.is_empty(), "{:?}", dict.errors);
     assert_eq!((dict.layout, dict.version, dict.root.len()), (Layout::Rdr2, 2, 64));
@@ -89,25 +96,23 @@ fn a_single_block_texture_is_repacked_from_its_padded_grid() {
 }
 
 #[test]
-fn rows_of_a_wider_texture_are_taken_from_their_padded_positions() {
-    let r = R2 { width: 8, height: 8, ..R2::default() };
+fn rows_follow_each_other_without_padding() {
+    // 20×12 in BC1: 5×3 blocks, of 8×8 reserved.
+    let r = R2 { width: 20, height: 12, ..R2::default() };
     let data = r.data.clone();
     let dict = parse_rdr2(&dictionary_of(&[r])).unwrap();
-    let expected: Vec<u8> = [&data[0..16], &data[64..80]].concat();
-    assert_eq!(dict.textures[0].data, expected);
+    assert_eq!(dict.textures[0].data, data[..15 * 8]);
 }
 
 #[test]
-fn the_small_mip_levels_lie_tightly_one_after_another() {
+fn mip_levels_follow_each_other_without_padding() {
     // 64×64 BC1 with 5 levels: grids of 16×16, 8×8, 4×4, 2×2 and 1×1 blocks, the last three padded to 8×8.
     let blocks = 256 + 64 + 3 * 64;
     let data: Vec<u8> = (0..blocks * 8).map(|i| (i / 8 % 251) as u8).collect();
     let r = R2 { width: 64, height: 64, levels: 5, stored_blocks: blocks as u32, data: data.clone(), ..R2::default() };
     let dict = parse_rdr2(&dictionary_of(&[r])).unwrap();
     assert!(dict.errors.is_empty(), "{:?}", dict.errors);
-    // As in the game: 16 + 4 + 1 blocks follow each other where the first small level starts.
-    let small = (256 + 64) * 8;
-    assert_eq!(dict.textures[0].data, data[..small + 21 * 8]);
+    assert_eq!(dict.textures[0].data, data[..(256 + 64 + 16 + 4 + 1) * 8]);
 }
 
 #[test]
@@ -123,9 +128,12 @@ fn cube_and_volume_dimensions_are_decoded() {
 
 #[test]
 fn a_size_that_does_not_match_the_stored_blocks_is_reported() {
-    let r = R2 { stored_blocks: 63, ..R2::default() };
+    let r = R2 { width: 64, height: 64, stored_blocks: 255, ..R2::default() };
     let dict = parse_rdr2(&dictionary_of(&[r])).unwrap();
-    assert_eq!(dict.errors, ["texture #0: tex0: stored size 63×8 does not match 4×4 BC1 with 1 levels and 1 slices"]);
+    assert_eq!(
+        dict.errors,
+        ["texture #0: tex0: stored size 255×8 does not match 64×64 BC1 with 1 levels and 1 slices"]
+    );
 }
 
 #[test]
@@ -147,29 +155,6 @@ fn data_shorter_than_the_stored_size_is_out_of_bounds() {
     let r = R2 { data: vec![0; 100], ..R2::default() };
     let dict = parse_rdr2(&dictionary_of(&[r])).unwrap();
     assert!(dict.errors[0].contains("read of 512 bytes at 0x60000000"), "{}", dict.errors[0]);
-}
-
-#[test]
-fn a_single_level_one_byte_texture_fits_an_irregular_pitch() {
-    let r =
-        R2 { format: 61, width: 20, height: 3, stored_blocks: 40 * 16, stride: 1, data: vec![7; 640], ..R2::default() };
-    let dict = parse_rdr2(&dictionary_of(&[r])).unwrap();
-    assert!(dict.errors.is_empty(), "{:?}", dict.errors);
-    assert_eq!(dict.textures[0].data.len(), 60);
-}
-
-#[test]
-fn the_pitch_fit_only_applies_to_single_level_textures_with_a_mismatch() {
-    let mut grids = [[20, 3, 32, 16]];
-    fit_single_level_pitch(&mut grids, 1, 32 * 16, 1);
-    assert_eq!(grids, [[20, 3, 32, 16]]);
-    fit_single_level_pitch(&mut grids, 1, 40 * 8, 1);
-    assert_eq!(grids, [[20, 3, 40, 8]]);
-    let mut grids = [[20, 3, 32, 16]];
-    fit_single_level_pitch(&mut grids, 2, 40 * 8, 1);
-    assert_eq!(grids, [[20, 3, 32, 16]]);
-    fit_single_level_pitch(&mut grids, 1, 7, 1);
-    assert_eq!(grids, [[20, 3, 32, 16]]);
 }
 
 #[test]

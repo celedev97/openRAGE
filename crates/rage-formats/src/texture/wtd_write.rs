@@ -6,7 +6,8 @@
 //! OpenRAGE does not interpret), patches the structures of changed textures
 //! in place, appends structures and names for added ones, and lays out the
 //! graphics memory (pixel data) anew. Removed textures' structures stay as
-//! unreferenced bytes.
+//! unreferenced bytes. Nothing written crosses a page of the resource
+//! ([`rage_resource::rsc5`]): the game loads each page to a place of its own.
 //!
 //! Texture fields written (see [`crate::ytd`]): `0x1C` width, height, `0x20`
 //! D3D9 format, `0x24` stride (bytes per row of the top level), `0x27` mip
@@ -20,16 +21,16 @@
 //! model's shaders point at them; a texture a shader uses cannot be removed.
 
 use rage_core::bytes::LeRead;
+use rage_resource::rsc5::{At, Block, Rsc5Editor};
 use rage_resource::{Resource, ResourceError};
 
 use crate::texture::Texture;
 use crate::ytd::{Layout, TextureDictionary};
 use crate::ytd_write::{Edit, EditResult, check_pixel_data, find_texture, name_hash, overwrite_pixels};
 
-const SYSTEM_BASE: u32 = 0x5000_0000;
-const GRAPHICS_BASE: u32 = 0x6000_0000;
-/// Alignment of pixel data in graphics memory (the game's files use 128 or more).
-const DATA_ALIGN: usize = 256;
+mod embed;
+
+pub use embed::add_embedded;
 
 fn bad(msg: impl Into<String>) -> ResourceError {
     ResourceError::Format(msg.into())
@@ -230,123 +231,118 @@ fn merge_edits(
     Ok(merged)
 }
 
-/// Appends `bytes` to system memory (16-aligned) and returns their address.
-fn append_system(sys: &mut Vec<u8>, bytes: &[u8]) -> u32 {
-    let at = sys.len().next_multiple_of(16);
-    sys.resize(at, 0);
-    sys.extend_from_slice(bytes);
-    SYSTEM_BASE + at as u32
-}
-
 /// The memory being written.
 struct Memory<'a> {
     dict: &'a TextureDictionary,
     target: &'a Target<'a>,
     addresses: &'a [u32],
-    sys: Vec<u8>,
-    gfx: Vec<u8>,
-    tex_addrs: Vec<u32>,
+    out: Rsc5Editor,
+    textures: Vec<Structure>,
+}
+
+/// A texture's structure in the file.
+enum Structure {
+    Kept(u32),
+    Added(Block),
 }
 
 impl Memory<'_> {
-    /// Where the pixel data of an entry goes.
-    fn place_data(&mut self, e: &Entry, size: usize) -> u32 {
-        match e.original {
-            // Unchanged pixel data stays where it is when the graphics memory is kept.
-            Some(i) if self.target.keep_graphics && !e.changed => self.dict.stored[i].data_ptr as u32,
-            _ => {
-                let data_at = self.gfx.len().next_multiple_of(DATA_ALIGN);
-                self.gfx.resize(data_at, 0);
-                self.gfx.extend_from_slice(&e.texture.data[..size]);
-                GRAPHICS_BASE + data_at as u32
-            }
-        }
+    /// Adds the pixel data of an entry; `None` when it stays where it is.
+    fn add_data(&mut self, e: &Entry, size: usize) -> Option<Block> {
+        let stays = self.target.keep_graphics && !e.changed && e.original.is_some();
+        (!stays).then(|| self.out.add_graphics(e.texture.data[..size].to_vec()))
     }
 
     /// The structure of an added texture: a copy of the template with its own name.
-    fn add_structure(&mut self, tex: &Texture, template: &[u8], data_field: usize) -> u32 {
-        let mut name = format!("pack:/{}.dds", tex.name).into_bytes();
-        name.push(0);
-        let name_ptr = append_system(&mut self.sys, &name);
+    fn add_structure(&mut self, tex: &Texture, template: &[u8], data_field: usize) -> Block {
+        let name = self.out.add_system(format!("pack:/{}.dds\0", tex.name).into_bytes());
         let mut t = template.to_vec();
         t.resize(Layout::Gta4.texture_size(), 0);
-        put_u32(&mut t, 0x14, name_ptr);
         put_u32(&mut t, 0x18, 0);
         if data_field == 0x48 {
             put_u32(&mut t, 0x40, 0);
             put_u32(&mut t, 0x44, 0);
         }
-        append_system(&mut self.sys, &t)
+        // Used once, by the dictionary; the template of a model may have more users.
+        t[0x0A..0x0C].copy_from_slice(&1u16.to_le_bytes());
+        put_shape(&mut t, tex);
+        let block = self.out.add_system(t);
+        self.out.point(At::In(block, 0x14), name);
+        block
     }
 
     fn write_entry(&mut self, e: &Entry) -> Result<(), ResourceError> {
         let tex = &e.texture;
         let size = tex.expected_size().ok_or_else(|| bad(format!("{}: unsupported format", tex.name)))?;
-        let data_ptr = self.place_data(e, size);
+        let data = self.add_data(e, size);
 
         let template = &self.dict.stored[e.original.unwrap_or(0)];
         // The data pointer sits at 0x48, or 0x44 in a few older dictionaries.
         let data_field = if get_u32(&template.template, 0x48)? as u64 == template.data_ptr { 0x48 } else { 0x44 };
-        let addr = match e.original {
-            Some(i) => self.addresses[i],
-            None => self.add_structure(tex, &template.template, data_field),
+        let (structure, data_at) = match e.original {
+            Some(i) => {
+                let addr = self.addresses[i];
+                put_shape(self.out.resource.bytes_mut(addr as u64, Layout::Gta4.texture_size())?, tex);
+                (Structure::Kept(addr), At::Kept(addr as u64 + data_field as u64))
+            }
+            None => {
+                let block = self.add_structure(tex, &template.template, data_field);
+                (Structure::Added(block), At::In(block, data_field))
+            }
         };
-        let code = tex.format.to_d3d9().expect("checked above");
-        let stride = (tex.level_size(0).unwrap_or(0) / tex.height.max(1) as usize) as u16;
-        let at = (addr - SYSTEM_BASE) as usize;
-        let t = self.sys.get_mut(at..at + Layout::Gta4.texture_size()).ok_or_else(|| bad("texture outside memory"))?;
-        put_u16(t, 0x1C, tex.width as u16);
-        put_u16(t, 0x1E, tex.height as u16);
-        put_u32(t, 0x20, code);
-        put_u16(t, 0x24, stride);
-        t[0x27] = tex.levels as u8;
-        put_u32(t, data_field, data_ptr);
-        self.tex_addrs.push(addr);
+        if let Some(data) = data {
+            self.out.point(data_at, data);
+        }
+        self.textures.push(structure);
         Ok(())
     }
 
     /// Hash and pointer lists: rewritten where they are when they still fit.
     fn write_lists(&mut self, entries: &[Entry], root: u64) -> Result<(), ResourceError> {
-        let count = entries.len() as u16;
         let hashes: Vec<u8> = entries.iter().flat_map(|e| name_hash(&e.texture.name).to_le_bytes()).collect();
-        let pointers: Vec<u8> = self.tex_addrs.iter().flat_map(|a| a.to_le_bytes()).collect();
-        let root_at = (root as u32).checked_sub(SYSTEM_BASE).ok_or_else(|| bad("dictionary outside memory"))? as usize;
-        for (at, bytes) in [(root_at + 0x10, hashes), (root_at + 0x18, pointers)] {
-            self.write_list(at, count, &bytes)?;
+        self.write_list(root + 0x10, &hashes)?;
+        let kept = |s: &Structure| if let Structure::Kept(a) = s { *a } else { 0 };
+        let pointers: Vec<u8> = self.textures.iter().flat_map(|s| kept(s).to_le_bytes()).collect();
+        let list = self.write_list(root + 0x18, &pointers)?;
+        for (i, s) in self.textures.iter().enumerate() {
+            if let Structure::Added(block) = s {
+                let at = match list {
+                    At::Kept(a) => At::Kept(a + i as u64 * 4),
+                    At::In(b, o) => At::In(b, o + i * 4),
+                };
+                self.out.point(at, *block);
+            }
         }
         Ok(())
     }
 
-    /// The RSC5 file; its flags are recomputed when the memory changed size.
-    fn into_file(self, res: &Resource, kind: u32, flags: u32) -> Result<Vec<u8>, ResourceError> {
-        let Memory { mut sys, mut gfx, .. } = self;
-        let (new_flags, sys_len, gfx_len) = if sys.len() == res.system.len() && gfx.len() == res.graphics.len() {
-            (flags, sys.len(), gfx.len())
-        } else {
-            rage_resource::rsc5_flags_for(sys.len(), gfx.len(), flags)
-        };
-        sys.resize(sys_len, 0);
-        gfx.resize(gfx_len, 0);
-        rage_resource::write_rsc5(kind, new_flags, &sys, &gfx)
+    /// Writes the list whose header (pointer, count, capacity) is at `at`; returns where it is.
+    fn write_list(&mut self, at: u64, bytes: &[u8]) -> Result<At, ResourceError> {
+        let count = (bytes.len() / 4) as u16;
+        let res = &mut self.out.resource;
+        let old = res.u32(at)? as u64;
+        let fits = count <= res.u16(at + 6)? && old != 0;
+        res.bytes_mut(at + 4, 2)?.copy_from_slice(&count.to_le_bytes());
+        if fits {
+            res.bytes_mut(old, bytes.len())?.copy_from_slice(bytes);
+            return Ok(At::Kept(old));
+        }
+        res.bytes_mut(at + 6, 2)?.copy_from_slice(&count.to_le_bytes());
+        let block = self.out.add_system(bytes.to_vec());
+        self.out.point(At::Kept(at), block);
+        Ok(At::In(block, 0))
     }
+}
 
-    fn write_list(&mut self, at: usize, count: u16, bytes: &[u8]) -> Result<(), ResourceError> {
-        let sys = &mut self.sys;
-        let capacity = sys.u16_at(at + 6).ok_or_else(|| bad("list outside memory"))?;
-        let old = get_u32(sys, at)?;
-        let ptr = if count <= capacity && old >= SYSTEM_BASE {
-            let ptr = old;
-            let off = (ptr - SYSTEM_BASE) as usize;
-            sys.get_mut(off..off + bytes.len()).ok_or_else(|| bad("list outside memory"))?.copy_from_slice(bytes);
-            ptr
-        } else {
-            put_u16(sys, at + 6, count);
-            append_system(sys, bytes)
-        };
-        put_u32(sys, at, ptr);
-        put_u16(sys, at + 4, count);
-        Ok(())
-    }
+/// Writes size, format, stride and levels into a texture structure.
+fn put_shape(t: &mut [u8], tex: &Texture) {
+    let code = tex.format.to_d3d9().expect("checked before writing");
+    let stride = (tex.level_size(0).unwrap_or(0) / tex.height.max(1) as usize) as u16;
+    put_u16(t, 0x1C, tex.width as u16);
+    put_u16(t, 0x1E, tex.height as u16);
+    put_u32(t, 0x20, code);
+    put_u16(t, 0x24, stride);
+    t[0x27] = tex.levels as u8;
 }
 
 fn apply_inner(
@@ -370,13 +366,16 @@ fn apply_inner(
     if !force_rebuild && let Some(done) = write_in_place(res, kind, flags, dict, edits)? {
         return Ok(done);
     }
-    rewrite(res, (kind, flags), dict, edits, target)
+    if kind != res.version {
+        return Err(bad(format!("the header says type {kind}, the resource was read as {}", res.version)));
+    }
+    rewrite(res, flags, dict, edits, target)
 }
 
 /// Lays the dictionary out anew with `edits` applied.
 fn rewrite(
     res: &Resource,
-    (kind, flags): (u32, u32),
+    flags: u32,
     dict: &TextureDictionary,
     edits: &[Edit],
     target: &Target,
@@ -385,21 +384,16 @@ fn rewrite(
     let addresses = texture_addresses(res, root, dict)?;
 
     let merged = merge_edits(dict, edits, target, &addresses)?;
-    let gfx: Vec<u8> = if target.keep_graphics { res.graphics.clone() } else { Vec::new() };
-    let mut mem = Memory {
-        dict,
-        target,
-        addresses: &addresses,
-        sys: res.system.clone(),
-        gfx,
-        tex_addrs: Vec::with_capacity(merged.entries.len()),
-    };
+    let out = Rsc5Editor::new(res, flags)?;
+    let out = if target.keep_graphics { out } else { out.without_graphics() };
+    let textures = Vec::with_capacity(merged.entries.len());
+    let mut mem = Memory { dict, target, addresses: &addresses, out, textures };
     for e in &merged.entries {
         mem.write_entry(e)?;
     }
     mem.write_lists(&merged.entries, root)?;
 
-    let file = mem.into_file(res, kind, flags)?;
+    let file = mem.out.build()?;
     Ok(EditResult { file, in_place: false, replaced: merged.replaced, added: merged.added, removed: merged.removed })
 }
 

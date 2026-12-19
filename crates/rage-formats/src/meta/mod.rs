@@ -26,6 +26,11 @@ pub mod xml;
 
 mod access;
 mod node;
+mod write;
+pub mod write_rdr2;
+mod xml_values;
+
+pub use write::from_xml;
 
 use rage_core::bytes::{LeRead, f16_to_f32};
 use std::collections::HashMap;
@@ -39,7 +44,8 @@ use xml::Writer;
 pub const VERSION: u32 = 2;
 /// Resource version of Red Dead Redemption 2's meta files (`.ymap`, `.ytyp`):
 /// the same format with the header fields from `0x1C` moved 8 bytes on (root
-/// block `0x20` (4 bytes on), lists `0x28`/`0x30`/`0x38` and name `0x40` (8 on)).
+/// block `0x20` (4 bytes on), lists `0x28`/`0x30`/`0x38` (8 on)). `0x40` is no
+/// name there, but leads to a checksum block ([`write_rdr2`]).
 pub const VERSION_RDR2: u32 = 3;
 
 const ARRAYINFO: u32 = 0x100;
@@ -142,7 +148,7 @@ struct Block {
 /// A parsed meta file.
 #[derive(Debug, Clone)]
 pub struct Meta {
-    /// The name stored in the file (often empty).
+    /// The name stored in the file (often empty, always in RDR2 and GTA VI).
     pub name: String,
     pub root_block: usize,
     structs: HashMap<u32, StructInfo>,
@@ -187,11 +193,14 @@ fn list_counts(res: &Resource) -> Result<(usize, usize, usize), MetaError> {
     Ok((struct_count, enum_count, block_count))
 }
 
-/// The name of the file, empty when it has none.
-fn meta_name(res: &Resource, shift: u64) -> Result<String, MetaError> {
-    let name_ptr = res.u64(Resource::ROOT + 0x38 + shift)?;
-    // GTA VI has a list in place of the name.
-    Ok(if name_ptr != 0 && !is_gta6(&res.system) { res.string(name_ptr).unwrap_or_default() } else { String::new() })
+/// The name of the file, empty when it has none. Only GTA V's layout has one:
+/// RDR2 has a checksum block in its place, GTA VI a list.
+fn meta_name(res: &Resource) -> Result<String, MetaError> {
+    if res.version == VERSION_RDR2 {
+        return Ok(String::new());
+    }
+    let name_ptr = res.u64(Resource::ROOT + 0x38)?;
+    Ok(if name_ptr != 0 { res.string(name_ptr).unwrap_or_default() } else { String::new() })
 }
 
 fn read_struct(res: &Resource, at: u64) -> Result<(u32, StructInfo), MetaError> {
@@ -281,7 +290,7 @@ pub fn parse(res: &Resource) -> Result<Meta, MetaError> {
     let rdr2 = res.version == VERSION_RDR2;
     let shift = if rdr2 { 8 } else { 0 };
     let root_block = res.u32(Resource::ROOT + if rdr2 { 0x20 } else { 0x1C })? as usize;
-    let name = meta_name(res, shift)?;
+    let name = meta_name(res)?;
     let (structs, enums, blocks) = read_lists(res, shift, counts)?;
     let offset_shift = if rdr2 { 20 } else { 12 };
     Ok(Meta { name, root_block, structs, enums, blocks, offset_shift, gta6: is_gta6(&res.system) })
@@ -539,10 +548,18 @@ fn byte_array_text(data: &[u8], at: usize, n: usize, item_kind: u8) -> Result<Ve
         ty::SINT => items(4, &|p| u32_at(data, p).map(|v| (v as i32).to_string())),
         ty::UINT => items(4, &|p| u32_at(data, p).map(|v| v.to_string())),
         ty::FLOAT => items(4, &|p| f32_at(data, p).map(xml::float)),
+        ty::ULONG | ty::ULONG2 => items(8, &|p| u64_at(data, p).map(|v| v.to_string())),
         _ => {
             Ok(vec![(0..n).map(|i| byte_at(data, at + i).map(|b| format!("{b:02X}"))).collect::<Result<String, _>>()?])
         }
     }
+}
+
+/// The names of the bits set in the bytes of a flags field.
+fn flag_names(values: &[(u32, i32)], bytes: &[u8]) -> String {
+    let set = |bit: i32| usize::try_from(bit).is_ok_and(|b| bytes.get(b / 8).is_some_and(|v| v & (1 << (b % 8)) != 0));
+    let names: Vec<String> = values.iter().filter(|(_, bit)| set(*bit)).map(|(n, _)| names::field(*n)).collect();
+    names.join(", ")
 }
 
 /// How many floats a vector entry has.
@@ -553,6 +570,14 @@ fn vector_len(kind: u8) -> Option<usize> {
         ty::VEC2 => Some(2),
         _ => None,
     }
+}
+
+/// What the game's files have behind the three numbers of a vector: no value.
+const NO_VALUE: u32 = 0x7F80_0001;
+
+/// The value behind the three numbers of a 16-byte vector, if there is one.
+fn vector_padding(data: &[u8], at: usize) -> Option<u32> {
+    u32_at(data, at + 12).ok().filter(|v| !matches!(*v, 0 | NO_VALUE))
 }
 
 /// The text of a plain number (or boolean) entry; `None` for other kinds.
@@ -709,12 +734,7 @@ impl Meta {
     fn enum_string(&self, entry: &Entry, value: i32) -> String {
         let Some(values) = self.enums.get(&entry.key) else { return value.to_string() };
         if matches!(entry.kind, ty::INT_FLAGS1 | ty::INT_FLAGS2 | ty::SHORT_FLAGS) {
-            let set: Vec<String> = values
-                .iter()
-                .filter(|(_, bit)| (0..32).contains(bit) && value & (1 << bit) != 0)
-                .map(|(name, _)| names::field(*name))
-                .collect();
-            return set.join(", ");
+            return flag_names(values, &value.to_le_bytes());
         }
         values.iter().find(|(_, v)| *v == value).map(|(n, _)| names::field(*n)).unwrap_or_else(|| value.to_string())
     }
@@ -722,7 +742,12 @@ impl Meta {
     /// The file as XML, formatted like CodeWalker's export, plus the problems
     /// found while reading (also written as `<error>` elements).
     pub fn to_xml(&self) -> (String, Vec<String>) {
-        let mut w = Writer::new();
+        self.to_xml_with_limit(xml::MAX_OUTPUT)
+    }
+
+    /// Like [`Meta::to_xml`] with another output limit.
+    pub fn to_xml_with_limit(&self, limit: usize) -> (String, Vec<String>) {
+        let mut w = Writer::with_limit(limit);
         self.node(&mut w, 0, self.root_block, 0, Tag::Structure, 0, 0);
         w.finish()
     }
@@ -844,7 +869,9 @@ impl Meta {
             return Ok(());
         }
         if let Some(n) = vector_len(entry.kind) {
-            w.empty(level, &vector_attrs(ename, &vector(data, at, n)?));
+            // GTA V: some files have a value behind the three numbers, most only a marker.
+            let more = entry.kind == ty::FLOAT_XYZ && self.offset_shift == 12 && vector_padding(data, at).is_some();
+            w.empty(level, &vector_attrs(ename, &vector(data, at, n + usize::from(more))?));
             return Ok(());
         }
         if let Some(text) = self.enum_text(entry, data, at)? {
@@ -854,8 +881,27 @@ impl Meta {
         self.blob_entry(w, site, entry.kind, ename)
     }
 
+    /// The bytes of a flags field. RDR2 has as many units (of 8, 16 or 32
+    /// bits) as the enum has values: 48 values in a `SHORT_FLAGS` take 6 bytes.
+    fn flags_size(&self, entry: &Entry) -> usize {
+        let rdr2 = self.offset_shift == 20;
+        let unit = match entry.kind {
+            ty::INT_FLAGS1 if rdr2 => 1,
+            ty::SHORT_FLAGS => 2,
+            _ => 4,
+        };
+        let values = self.enums.get(&entry.key).filter(|_| rdr2 && !self.gta6).map_or(0, Vec::len);
+        values.div_ceil(unit * 8).max(1) * unit
+    }
+
     /// Enum and flag values as their names.
     fn enum_text(&self, entry: &Entry, data: &[u8], at: usize) -> Result<Option<String>, String> {
+        if matches!(entry.kind, ty::INT_FLAGS1 | ty::INT_FLAGS2 | ty::SHORT_FLAGS)
+            && let Some(values) = self.enums.get(&entry.key)
+        {
+            let bytes = data.get(at..at + self.flags_size(entry)).ok_or("flags beyond their block")?;
+            return Ok(Some(flag_names(values, bytes)));
+        }
         let value = match entry.kind {
             // RDR2's 0x63 flags are a single byte.
             ty::INT_FLAGS1 if self.offset_shift == 20 => i32::from(byte_at(data, at)?),
@@ -988,12 +1034,10 @@ impl Meta {
             ty::ARRAY | ty::ARRAY32 | ty::HASH_TABLE | ty::SLOT_MAP => 16,
             ty::MAP => 24,
             ty::STRUCTURE => self.structs.get(&value_entry.key).map_or(8, |s| s.size),
-            ty::INT_FLAGS1 if self.offset_shift == 20 => 1,
-            ty::HASH | ty::HASH2 | ty::UINT | ty::SINT | ty::FLOAT | ty::INT_ENUM | ty::INT_FLAGS1 | ty::INT_FLAGS2 => {
-                4
-            }
+            ty::INT_FLAGS1 | ty::INT_FLAGS2 | ty::SHORT_FLAGS => self.flags_size(value_entry),
+            ty::HASH | ty::HASH2 | ty::UINT | ty::SINT | ty::FLOAT | ty::INT_ENUM => 4,
             ty::BOOLEAN | ty::UBYTE | ty::SBYTE | ty::BYTE_ENUM => 1,
-            ty::USHORT | ty::SSHORT | ty::SHORT_FLAGS => 2,
+            ty::USHORT | ty::SSHORT => 2,
             ty::FLOAT_XYZ | ty::FLOAT_XYZW => 16,
             _ => 8,
         }

@@ -196,6 +196,20 @@ fn replace_writes_the_file_in_place_and_undo_brings_the_old_one_back() {
 }
 
 #[test]
+fn a_loose_audio_container_is_not_overwritten_with_an_oac() {
+    let s = game_folder();
+    s.write("game/loose.awc", b"awc");
+    let ui = window_at(&s, "");
+    ui.set_edit_mode(true);
+    select(&ui, "loose.awc");
+    let item = with_app(|a| selected_path(a)).expect("selected").0;
+    replace_with(&ui, &item, s.write("outside/loose.oac", b"Version 1 11"));
+    assert!(!ui.get_busy());
+    assert!(ui.get_status_error().contains("inside an archive"), "{}", ui.get_status_error());
+    assert_eq!(fs::read(game_path(&s).join("loose.awc")).unwrap(), b"awc");
+}
+
+#[test]
 fn replacing_a_mods_file_writes_into_the_overlay_folder() {
     let mut listing = listing("x64", Location::Disk(PathBuf::from("game/x64")), Vec::new());
     let mut item = item("a.meta", ItemKind::File);

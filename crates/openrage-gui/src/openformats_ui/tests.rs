@@ -90,9 +90,6 @@ fn importing_is_refused_for_files_without_an_importable_counterpart() {
     select(&rpf, "notes.txt");
     import(&ui);
     assert_eq!(ui.get_status(), "openFormats cannot be imported onto notes.txt");
-    select(&rpf, "x.ydd");
-    import(&ui);
-    assert_eq!(ui.get_status(), "openFormats cannot be imported onto x.ydd");
 }
 
 #[test]
@@ -100,7 +97,28 @@ fn importing_onto_a_file_that_is_no_resource_reports_it_before_asking_for_a_file
     let dir = Scratch::new("openformats-import-binary");
     let ui = main_window();
     let rpf = game_with_archive(&dir);
-    select(&rpf, "x.ydr");
-    import(&ui);
-    assert_eq!(ui.get_status(), "Cannot read x.ydr: common.rpf/x.ydr is not a resource");
+    for name in ["x.ydr", "x.ydd"] {
+        select(&rpf, name);
+        import(&ui);
+        assert_eq!(ui.get_status(), format!("Cannot read {name}: common.rpf/{name} is not a resource"));
+    }
+}
+
+/// A GTA V audio container with one PCM sound.
+fn awc() -> Vec<u8> {
+    use rage_formats::awc::{Awc, NewSound, Order, Pcm};
+    let empty = [b"ADAT".as_slice(), &[1, 0, 0, 0xFF], &[0; 4], &[16, 0, 0, 0]].concat();
+    let pcm = Pcm { sample_rate: 8000, channels: 1, samples: vec![1, 2, 3] };
+    Awc::parse(empty, None).unwrap().with_sounds(&[NewSound::new(0x5164F6, &pcm)], Order::Given).unwrap()
+}
+
+#[test]
+fn an_audio_container_is_exported_as_an_oac_with_its_wavs() {
+    let dir = Scratch::new("openformats-audio");
+    dir.write("boar_near.awc", &awc());
+    main_window();
+    with_app(|a| a.game_dir = Some(dir.path().to_path_buf()));
+    let files = ToExport::read("boar_near.awc").unwrap().files("boar_near.awc").unwrap();
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["boar_near/0x005164F6.wav", "boar_near.oac"]);
 }

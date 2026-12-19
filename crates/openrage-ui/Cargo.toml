@@ -8,6 +8,19 @@ license.workspace = true
 # The UI is compiled on its own: a change to the explorer's Rust code does not
 # compile the code Slint generates for every window again.
 
+# No tests here. Without this, `cargo test` compiles the generated code a second
+# time, as a test program, at the same moment as the library: more memory than
+# CI's runners have.
+[lib]
+test = false
+doctest = false
+
+[features]
+# The windows are read from the `.slint` files when the program starts instead
+# of being compiled in: a change to them takes seconds, not minutes. For
+# development (`cargo live`), never for a release.
+live = ["slint/live-preview"]
+
 [dependencies]
 slint.workspace = true
 

@@ -57,7 +57,7 @@ pub struct Xml {
     pub errors: Vec<String>,
 }
 
-/// Converts the bytes of a metadata file (as stored in the archive: RSC7, PSO or text).
+/// Converts the bytes of a metadata file (as stored in the archive: RSC7, PSO or text; RDR2: RSC8).
 pub fn from_bytes(data: &[u8]) -> Result<Xml> {
     from_bytes_for(data, false)
 }
@@ -71,7 +71,12 @@ fn from_bytes_for(data: &[u8], rdr2: bool) -> Result<Xml> {
     if data.starts_with(b"RSC7") {
         return from_meta_resource(&Resource::from_rsc7(data)?);
     }
-    if rage_formats::psin::is_psin(data) {
+    // Red Dead Redemption 2's resources as files of their own (in `lml/replace` or a `stream` folder).
+    if let Some(res) = rage_rpf::rpf8::parse_stream_file(data) {
+        return from_meta_resource(&res);
+    }
+    // GTA VI's layout. RDR2's files are read as PSO, which is what can be written back.
+    if !rdr2 && rage_formats::psin::is_psin(data) {
         return from_psin(data);
     }
     if rage_formats::pso::is_pso(data) {
@@ -152,11 +157,41 @@ pub fn folded_from_rpf9(rpf: &rage_rpf::Rpf9, i: usize, names: &[&str]) -> Resul
     Ok((text, folded))
 }
 
+/// Writes a GTA V metadata file anew with the data of `xml`: the file's own
+/// XML ([`from_bytes`]) with changes. `original` gives the encoding and the
+/// structures; what cannot be written back without loss is refused.
+pub fn with_xml(original: &[u8], xml: &str) -> Result<Vec<u8>> {
+    if original.starts_with(b"RSC7") {
+        return Ok(rage_formats::meta::from_xml(&Resource::from_rsc7(original)?, xml)?);
+    }
+    if rage_formats::psin::is_psin(original) || rage_formats::rbf::is_rbf(original) {
+        bail!("files of this encoding can be read but not written yet");
+    }
+    if rage_formats::pso::is_pso(original) {
+        return pso_with_xml(original, xml);
+    }
+    if is_xml_text(original) {
+        roxmltree::Document::parse(xml)?;
+        return Ok(xml.as_bytes().to_vec());
+    }
+    bail!("unknown metadata encoding")
+}
+
+/// A PSO file written anew with the data of `xml`, if all of it can be read.
+fn pso_with_xml(original: &[u8], xml: &str) -> Result<Vec<u8>> {
+    let file = rage_formats::pso::parse(original)?;
+    if let Some(p) = file.to_xml_with_limit(1 << 30).1.first() {
+        bail!("parts of the file cannot be read ({p}), so it cannot be written back safely");
+    }
+    Ok(file.from_xml(xml)?)
+}
+
 /// Reads a metadata file (mods included) and converts it to XML.
 pub fn load(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str) -> Result<Xml> {
     let (node, _) = rage_mods::resolve(game_dir, vpath, keys)?;
     let data = match node {
         Node::ArchiveFile(rpf, id) => rpf.read(id)?,
+        Node::PlainFile(p) if rage_mods::overlay::is_rdr2(game_dir) => return from_bytes_rdr2(&std::fs::read(p)?),
         Node::PlainFile(p) => std::fs::read(p)?,
         Node::Rpf8File(rpf, i) => return from_rpf8(&rpf, i),
         Node::Rpf9File(rpf, i) => return from_rpf9(&rpf, i),
@@ -196,6 +231,15 @@ mod tests {
             root,
         };
         rage_formats::ytd_write::rebuild(&dict).unwrap()
+    }
+
+    #[test]
+    fn xml_goes_back_only_into_files_that_can_take_it() {
+        assert_eq!(with_xml(b"<a/>", "<a><b/></a>").unwrap(), b"<a><b/></a>");
+        assert!(with_xml(b"<a/>", "<a>").is_err(), "broken XML is refused");
+        assert!(with_xml(b"RBF0....", "<a/>").unwrap_err().to_string().contains("not written yet"));
+        assert!(with_xml(&ytd_file(), "<a/>").unwrap_err().to_string().contains("only GTA V's meta files"));
+        assert!(with_xml(b"\x01\x02", "<a/>").is_err());
     }
 
     #[test]

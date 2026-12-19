@@ -27,6 +27,7 @@ fn base_texture_by_parameter() {
         name_hash: 0,
         textures: samplers.iter().map(|(_, n)| n.to_string()).collect(),
         samplers: samplers.iter().map(|(h, n)| (*h, n.to_string())).collect(),
+        ..Default::default()
     };
     // The livery in DiffuseTex2 is not the base colour.
     let paint = s(&[
@@ -73,6 +74,110 @@ fn base_texture_by_parameter() {
         (param::LYR0_DIFFUSE_TEX, "w_repeater_cloth_strap01_ab"),
     ]);
     assert_eq!(pal.base_texture(), Some("w_repeater_cloth_strap01_ab"));
+}
+
+fn shader(samplers: &[(&str, &str)]) -> Shader {
+    let hash = |p: &str| if p.is_empty() { 0 } else { rage_core::hash::joaat(p) };
+    Shader {
+        name_hash: 0,
+        textures: samplers.iter().map(|(_, n)| n.to_string()).collect(),
+        samplers: samplers.iter().map(|(p, n)| (hash(p), n.to_string())).collect(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_normal_map_is_never_the_colour_whatever_its_parameter_is_called() {
+    // Bound first, to a parameter other than `BumpSampler`, and not named like a normal map.
+    let second_bump = shader(&[("BumpSampler2", "cs1_wall_b"), ("", "cs1_wall")]);
+    assert_eq!(second_bump.base_texture(), Some("cs1_wall"));
+    let rdr2 = shader(&[("NormalTex", "p_crate01x_ab_tile"), ("", "p_crate01x")]);
+    assert_eq!(rdr2.base_texture(), Some("p_crate01x"));
+    let layers = shader(&[("BumpSampler_layer0", "rock"), ("HeightMapSamplerLayer0", "rock_h"), ("", "grass")]);
+    assert_eq!(layers.base_texture(), Some("grass"));
+    // Nothing but maps of other things: no colour at all rather than a normal map.
+    assert_eq!(shader(&[("BumpSampler2", "x"), ("DetailSampler", "y")]).base_texture(), None);
+}
+
+#[test]
+fn shaders_that_keep_a_normal_map_for_their_colour_have_no_colour_texture() {
+    let of =
+        |name: &str, samplers: &[(&str, &str)]| Shader { name_hash: rage_core::hash::joaat(name), ..shader(samplers) };
+    // As the game's rivets and polished floors bind them, Legacy and Enhanced.
+    for name in ["decal_normal_only", "mirror_decal"] {
+        let legacy = of(name, &[("DiffuseSampler", "tiles_n"), ("BumpSampler", "tiles_n")]);
+        assert_eq!(legacy.base_texture(), None, "{name}");
+        let enhanced = of(name, &[("DiffuseTex", "glassfrosted"), ("BumpTex", "glassfrosted_n")]);
+        assert_eq!(enhanced.base_texture(), None, "{name}: told by the shader, not by the texture's name");
+    }
+    // A frosted pane of GTA V's, and RDR2's icicles, whose shader of the same name shows a colour.
+    for (gen_, colour) in [(Gen::Legacy, None), (Gen::Enhanced, None), (Gen::Rdr2, Some("pane"))] {
+        let diffuse = if gen_ == Gen::Legacy { "DiffuseSampler" } else { "DiffuseTex" };
+        let mut pane = of("glass_displacement", &[(diffuse, "pane"), ("BumpTex", "pane_n")]);
+        pane.lay_displacement(gen_);
+        assert_eq!(pane.base_texture(), colour, "{gen_:?}");
+        assert_eq!(pane.textures, ["pane", "pane_n"], "still listed, once");
+    }
+    let mut window = of("glass_env", &[("DiffuseSampler", "pane")]);
+    window.lay_displacement(Gen::Legacy);
+    assert_eq!(window.base_texture(), Some("pane"));
+    // Colours that are normals' neighbours, or named or bound like them, stay colours.
+    let decal = of("normal_decal", &[("DiffuseSampler", "dirttrack_sandydirttrack_n"), ("BumpSampler", "track_n")]);
+    assert_eq!(decal.base_texture(), Some("dirttrack_sandydirttrack_n"));
+    let both = of("normal_spec", &[("DiffuseSampler", "ground_stones05"), ("BumpSampler", "ground_stones05")]);
+    assert_eq!(both.base_texture(), Some("ground_stones05"));
+    let glass = of("glass_env", &[("DiffuseSampler", "glass_01b"), ("BumpSampler", "glass_n")]);
+    assert_eq!(glass.base_texture(), Some("glass_01b"));
+}
+
+#[test]
+fn a_colour_of_another_name_is_taken_before_an_unknown_parameter() {
+    let hair = shader(&[("", "hair_noise"), ("DiffuseHfSampler", "hair_colour")]);
+    assert_eq!(hair.base_texture(), Some("hair_colour"));
+    let plate = shader(&[("PlateBgBumpSampler", "plate_n"), ("PlateBgSampler", "plate_bg"), ("FontSampler", "font")]);
+    assert_eq!(plate.base_texture(), Some("plate_bg"));
+    let layers = shader(&[("TextureSampler_layer1", "b"), ("TextureSampler_layer0", "a")]);
+    assert_eq!(layers.base_texture(), Some("a"), "only the first layer is the colour");
+}
+
+#[test]
+fn normal_maps_are_told_by_more_of_their_names() {
+    for name in ["wall_nm", "wall_nrm", "wall_norm", "wall_n2", "wall_nrm_01", "wall_bmp", "Wall_N"] {
+        assert!(named_like_a_map(name), "{name}");
+    }
+    for name in ["wall", "wall_02", "barn_door", "stone_n_wall"] {
+        assert!(!named_like_a_map(name), "{name}");
+    }
+}
+
+#[test]
+fn what_parameters_hold_is_told_by_their_names() {
+    let holds = |name: &str| holds_colour(rage_core::hash::joaat(name));
+    assert_eq!(holds("DiffuseSampler"), Some(true));
+    assert_eq!(holds("DiffuseSampler2"), Some(false), "drawn over the colour");
+    assert_eq!(holds("lyr1DiffuseTex"), Some(false));
+    assert_eq!(holds("BumpSampler_layer3"), Some(false));
+    assert_eq!(holds("SpecularSampler"), Some(false));
+    assert_eq!(holds("TextureSampler_layer2"), None, "a layer but the first");
+    assert_eq!(holds("DistanceMapSampler"), None, "text whose colour is its alpha: may be all there is");
+    assert_eq!(holds_colour(0x1234_5678), None);
+    assert_eq!(holds("heightMapTextureLayer2"), Some(false));
+    assert_eq!(holds("diffusetexture_layer0"), Some(true));
+    assert_eq!(holds("diffusetexture_layer3"), None);
+    assert_eq!((holds("FlowSampler"), holds("FogTexture")), (Some(false), Some(false)), "water's flow and fog");
+}
+
+#[test]
+fn enhanced_terrain_whose_first_layer_is_named_like_mud_shows_it_not_a_height_map() {
+    // As `terrain_cb_w_4lyr` binds them in GTA V Enhanced: each layer's colour, normals and heights.
+    let mut samplers = Vec::new();
+    for (k, name) in ["cs_rsn_sl_desmudcracked_01", "cs_rsn_sl_desscrub_05", "rock", "sand"].iter().enumerate() {
+        samplers.push((format!("diffusetexture_layer{k}"), name.to_string()));
+        samplers.push((format!("bumptexture_layer{k}"), format!("{name}_n")));
+        samplers.push((format!("heightMapTextureLayer{k}"), format!("nxg_{name}_hgt")));
+    }
+    let samplers: Vec<(&str, &str)> = samplers.iter().map(|(p, n)| (p.as_str(), n.as_str())).collect();
+    assert_eq!(shader(&samplers).base_texture(), Some("cs_rsn_sl_desmudcracked_01"));
 }
 
 #[test]

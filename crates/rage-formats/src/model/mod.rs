@@ -9,4 +9,5 @@ pub mod shaders;
 pub mod tangent_lut6;
 pub mod vertex6;
 pub mod wdr;
+pub mod wdr_write;
 pub mod ydr_write;

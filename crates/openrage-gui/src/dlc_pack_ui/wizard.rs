@@ -2,7 +2,7 @@
 //! ([`view`]) and the status line after creating a pack: plain Rust, tested
 //! without a window.
 
-use openrage_app::batch::Game;
+use openrage_app::batch::{Game, game_of};
 use openrage_app::dlc_pack::{self, CreatedPack, DEFAULT_ORDER, DLCPACKS, Destination, Kind, Plan, Spec};
 
 use crate::oiv_create_ui::Details;
@@ -133,7 +133,7 @@ pub(crate) struct Wizard {
 impl Wizard {
     /// A new wizard; `game` is the open game folder, used only when it is GTA V.
     pub(crate) fn new(game: Option<PathBuf>) -> Self {
-        let game = game.filter(|g| Game::of(g) == Game::Gta5);
+        let game = game.filter(|g| matches!(game_of(g), Game::Gta5(_)));
         Wizard {
             step: Step::Name,
             name: String::new(),

@@ -201,3 +201,28 @@ fn only_wine_with_the_games_prefix_counts_as_using_it() {
     assert!(!uses_prefix(&args(&["wine64"]), broken, "1"), "an unreadable environment counts as not in use");
     assert!(!uses_prefix(&[], env(""), "1"));
 }
+
+#[test]
+fn enhanced_does_not_count_a_loader_named_dinput8_as_fitting() {
+    let ultimate = |file: &str| loader(file, None);
+    let pick = |enhanced_game: bool, loaders: Vec<Loader>| {
+        status_of(enhanced_game, loaders, true, &[]).loader().map(|l| l.file.clone())
+    };
+    assert_eq!(pick(true, vec![ultimate("dinput8.dll")]), None);
+    assert_eq!(pick(true, vec![ultimate("DInput8.DLL")]), None);
+    assert_eq!(pick(true, vec![ultimate("dinput8.dll"), ultimate("xinput1_4.dll")]).as_deref(), Some("xinput1_4.dll"));
+    assert_eq!(pick(true, vec![ultimate("version.dll")]).as_deref(), Some("version.dll"));
+    // Legacy imports dinput8.dll.
+    assert_eq!(pick(false, vec![ultimate("dinput8.dll")]).as_deref(), Some("dinput8.dll"));
+}
+
+#[test]
+fn enhanced_with_only_a_dinput8_loader_is_told_what_to_do() {
+    let s = status_of(true, vec![loader("dinput8.dll", None)], true, &[]);
+    assert_eq!(
+        s.problems(),
+        [
+            "GTA V Enhanced does not load an ASI loader named dinput8.dll (it loads xinput1_4.dll): rename it, or install the loader as xinput1_4.dll."
+        ]
+    );
+}

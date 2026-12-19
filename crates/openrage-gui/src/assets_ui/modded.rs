@@ -35,11 +35,12 @@ pub(super) struct ModState {
 pub(super) fn check_mods(ui: &AppWindow, dir: PathBuf) {
     let known = with_state(|s| {
         let m = &mut s.mods;
-        if m.reading {
-            return None;
-        }
+        // A reading of another game may still run: it is dropped when it ends.
         if m.game.as_deref() != Some(dir.as_path()) {
             *m = ModState { game: Some(dir.clone()), ..ModState::default() };
+        }
+        if m.reading {
+            return None;
         }
         m.reading = true;
         Some(m.signature.clone())
@@ -57,10 +58,10 @@ pub(super) fn check_mods(ui: &AppWindow, dir: PathBuf) {
 fn mods_read(ui: &AppWindow, dir: &Path, signature: Vec<(String, u64, Option<SystemTime>)>, read: Option<Arc<Mods>>) {
     let changed = with_state(|s| {
         let m = &mut s.mods;
-        m.reading = false;
         if m.game.as_deref() != Some(dir) {
             return false;
         }
+        m.reading = false;
         m.signature = signature;
         let Some(read) = read else { return false };
         log::info!(
@@ -86,12 +87,12 @@ pub(super) fn mod_time(mods: Option<&Mods>, v: &Asset) -> Option<SystemTime> {
 
 /// The picture of `v` rendered with its mod, if there is one.
 pub(super) fn modded_file(v: &Asset) -> Option<PathBuf> {
-    Some(thumbs::modded_root()?.join(relative(v.category, &v.name))).filter(|p| p.is_file())
+    Some(thumbs::modded_root()?.join(relative(v))).filter(|p| p.is_file())
 }
 
 /// Where the picture with the mod waits while the original is chosen.
 fn parked_path(v: &Asset) -> Option<PathBuf> {
-    Some(thumbs::modded_root()?.join(format!("{}.parked", relative(v.category, &v.name))))
+    Some(thumbs::modded_root()?.join(format!("{}.parked", relative(v))))
 }
 
 /// When `file` was written, if it is there.
@@ -126,9 +127,7 @@ pub(super) fn picture_state(v: &Asset, written: SystemTime) -> i32 {
 /// back; the shipped picture is never touched, so the card shows it again.
 pub(super) fn switch_picture(ui: &AppWindow, to_parked: bool) {
     let Some(v) = selected_asset() else { return };
-    let (Some(active), Some(parked)) =
-        (thumbs::modded_root().map(|r| r.join(relative(v.category, &v.name))), parked_path(&v))
-    else {
+    let (Some(active), Some(parked)) = (thumbs::modded_root().map(|r| r.join(relative(&v))), parked_path(&v)) else {
         return;
     };
     let (from, to) = if to_parked { (active, parked) } else { (parked, active) };

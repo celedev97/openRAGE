@@ -79,7 +79,7 @@ Keep the checked-in POT synchronized when changing `@tr(...)` strings. Install t
 
 ```sh
 cargo install slint-tr-extractor --version 1.19.1 --locked
-slint-tr-extractor --no-default-translation-context crates/openrage-ui/ui/*.slint crates/openrage-ui/ui/windows/*.slint -o crates/openrage-ui/i18n/openrage-ui.pot
+slint-tr-extractor --no-default-translation-context crates/openrage-ui/ui/*.slint crates/openrage-ui/ui/windows/*.slint crates/openrage-ui/ui/components/*.slint -o crates/openrage-ui/i18n/openrage-ui.pot
 ```
 
 Slint's implicit component context is disabled, so repeated English labels share a

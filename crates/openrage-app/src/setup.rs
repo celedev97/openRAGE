@@ -7,11 +7,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
+use rage_core::game::{Game, Gta5Edition};
 use rage_crypto::{ExeScan, GtaVKeys, decode_codewalker_magic, scan_executable};
 use rage_rpf::Rpf7;
-
-/// Game executables, in order of preference.
-pub const EXECUTABLES: [&str; 2] = ["GTA5_Enhanced.exe", "GTA5.exe"];
 
 /// The GTA V keys set up before, if they open this game's archives: switching
 /// back to GTA V then needs neither a scan of the executable nor magic.dat.
@@ -22,7 +20,8 @@ pub fn cached_keys_for(game_dir: &Path) -> Option<Arc<GtaVKeys>> {
 }
 
 pub fn find_exe(game_dir: &Path) -> Option<PathBuf> {
-    EXECUTABLES.iter().map(|n| game_dir.join(n)).find(|p| p.is_file())
+    // GTA V Enhanced's programs: its own first, then the Legacy one.
+    Game::Gta5(Gta5Edition::Enhanced).executables().iter().map(|n| game_dir.join(n)).find(|p| p.is_file())
 }
 
 /// Where the NG keys came from.

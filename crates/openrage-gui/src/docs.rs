@@ -1,6 +1,7 @@
 //! Text, script and XML files: opening, editing and exporting them.
 
 use crate::*;
+use openrage_app::gta4::TextForm;
 
 /// Reads a file as the game sees it (mods included).
 pub(crate) fn read_file(ui: &AppWindow, vpath: &str) -> anyhow::Result<Vec<u8>> {
@@ -41,14 +42,11 @@ pub(crate) fn contents_text(vpath: &str) -> Option<String> {
     openrage_app::gta6::facts::report(&rpf, i, &vpath.to_ascii_lowercase())
 }
 
-/// Reads a Red Dead Redemption 2 text table (`.yldb`) as text.
-pub(crate) fn read_rdr2_text_table(vpath: &str) -> anyhow::Result<String> {
-    let (game_dir, keys) = with_app(|a| (a.game_dir.clone(), a.keys.clone()));
+/// Reads a file of Red Dead Redemption 2 as it is outside an archive, resources with their header.
+pub(crate) fn read_rdr2_file(vpath: &str) -> anyhow::Result<Vec<u8>> {
+    let game_dir = with_app(|a| a.game_dir.clone());
     let game_dir = game_dir.ok_or_else(|| anyhow::anyhow!("no game folder"))?;
-    match rage_mods::resolve(&game_dir, vpath, keys)?.0 {
-        Node::Rpf8File(rpf, i) => Ok(openrage_app::texttable::rdr2_entry_to_text(&rpf, i)?.0),
-        _ => anyhow::bail!("{vpath} is not a file in a Red Dead Redemption 2 archive"),
-    }
+    openrage_app::rdr2::metadata::file(&game_dir, vpath)
 }
 
 /// Opens a text file: XML in the XML window (tree, fields, colored text),
@@ -107,9 +105,9 @@ pub(crate) fn open_editor(ui: &AppWindow, vpath: String) {
     }
     if openrage_app::texttable::is_rdr2_text_table(&vpath) {
         ui.set_status(format!("Reading {vpath} …").into());
-        match read_rdr2_text_table(&vpath) {
-            Ok(text) => {
-                editor::open(ui, editor::Document::rdr2_text_table(vpath, text));
+        match editor::Document::rdr2_text_table(&vpath) {
+            Ok(doc) => {
+                editor::open(ui, doc);
                 ui.set_status(SharedString::new());
             }
             Err(e) => show_error(ui, format!("Cannot read {vpath}: {e:#}")),
@@ -117,14 +115,13 @@ pub(crate) fn open_editor(ui: &AppWindow, vpath: String) {
         return;
     }
     ui.set_status(format!("Opening {vpath} …").into());
-    if vpath.to_ascii_lowercase().ends_with(".wpl") {
-        // GTA IV placement file: as text, converted back on saving.
+    if let Some(form) = TextForm::of(&vpath).filter(|f| f.in_window()) {
+        // A GTA IV placement file, path nodes or navigation mesh: as text, converted back on saving.
         let game = with_app(|a| a.game_dir.clone());
-        let read = read_file(ui, &vpath)
-            .and_then(|d| openrage_app::gta4::wpl_to_text(game.as_deref(), &d).map(|(text, _)| (text, d)));
+        let read = read_file(ui, &vpath).and_then(|d| form.to_text(game.as_deref(), &d).map(|(text, _)| (text, d)));
         match read {
             Ok((text, data)) => {
-                editor::open(ui, editor::Document::placement(vpath, text, data));
+                editor::open(ui, editor::Document::text_form(vpath, text, data));
                 ui.set_status(SharedString::new());
             }
             Err(e) => show_error(ui, format!("Cannot open {vpath}: {e:#}")),
@@ -187,7 +184,7 @@ pub(crate) fn read_xml(ui: &AppWindow, vpath: &str) -> anyhow::Result<openrage_a
     // RDR2 and GTA VI keep much of their metadata as resources, which the game's own
     // resolution reads; GTA V files are read like any other file.
     if let Some((dir, keys)) = with_app(|a| a.game_dir.clone().map(|d| (d, a.keys.clone())))
-        && (is_rdr2_dir(&dir) || detect::is_gta6_dir(&dir))
+        && matches!(detect::game_of(&dir, &["rdr2", "gta4", "gta5", "gta6"]), Some(Game::Rdr2 | Game::Gta6))
     {
         return openrage_app::metadata::load(&dir, keys, vpath);
     }

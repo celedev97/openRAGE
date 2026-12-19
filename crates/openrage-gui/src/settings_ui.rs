@@ -31,6 +31,7 @@ pub(crate) fn open(ui: &AppWindow, tab: i32) {
 fn create(ui: &AppWindow) -> Option<SettingsWindow> {
     let win = SettingsWindow::new().ok()?;
     wire(ui, &win);
+    crate::tour::settings::wire(ui, &win);
     let timer = slint::Timer::default();
     let (main, own) = (ui.as_weak(), win.as_weak());
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(400), move || {
@@ -70,6 +71,8 @@ fn sync(ui: &AppWindow, win: &SettingsWindow) {
     win.set_plugins(ui.get_plugins());
     win.set_settings_game(ui.get_settings_game());
     win.set_settings_game_dir(ui.get_settings_game_dir());
+    win.set_tours_auto(ui.get_tours_auto());
+    win.set_tour_rows(ui.get_tour_rows());
     win.set_update_check(ui.get_update_check());
     win.set_update_prereleases(ui.get_update_prereleases());
     win.set_update_status(ui.get_update_status());
@@ -135,6 +138,17 @@ fn wire(ui: &AppWindow, win: &SettingsWindow) {
     hand_on!(ui, win, on_write_target_changed => invoke_write_target_changed(on));
     hand_on!(ui, win, on_own_windows_changed => invoke_own_windows_changed(on));
     hand_on!(ui, win, on_x11_for_drops_changed => invoke_x11_for_drops_changed(on));
+    hand_on!(ui, win, on_tours_auto_changed => invoke_tours_auto_changed(on));
+    hand_on!(ui, win, on_tours_reset => invoke_tours_reset());
+    hand_on!(ui, win, on_tour_reset => invoke_tour_reset(id));
+    let (main, own) = (ui.as_weak(), win.as_weak());
+    win.on_tour_start(move |id| {
+        // The settings' own tour runs here; any other shows its view in the main window.
+        match own.upgrade() {
+            Some(win) if id == crate::tour::settings::ID => win.invoke_start_tour(),
+            _ => leave(&main, &own, |ui| ui.invoke_tour_start(id)),
+        }
+    });
     hand_on!(ui, win, on_update_check_changed => invoke_update_check_changed(on));
     hand_on!(ui, win, on_update_prereleases_changed => invoke_update_prereleases_changed(on));
     hand_on!(ui, win, on_update_check_now => invoke_update_check_now());

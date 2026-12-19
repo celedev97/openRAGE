@@ -163,6 +163,10 @@ pub(crate) fn replace_with(ui: &AppWindow, item: &Item, source: PathBuf) {
     if needs_edit_mode(ui) {
         return;
     }
+    if audio_replace_ui::replaces_sounds(&item.name, &source) {
+        let reason = "audio can only be converted into an .awc inside an archive";
+        return show_error(ui, format!("{} was not replaced: {reason}.", item.name));
+    }
     let overlay = overlay_name();
     let job = with_app(|a| a.listing.as_ref().and_then(|l| replace_job(l, item, source, overlay)));
     let (Some(job), Some(game_dir)) = (job, game_dir()) else { return };

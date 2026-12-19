@@ -85,11 +85,12 @@ fn files_for_another_kind_of_game_file_are_refused() {
 }
 
 #[test]
-fn drawable_dictionaries_cannot_be_imported_yet() {
+fn drawable_dictionaries_take_their_own_text_format() {
     let (template, flags) = game_file(vec![texture("alpha", 1)]);
-    let none = |_: &str| -> Result<Vec<u8>, ResourceError> { unreachable!("nothing is read") };
-    let err = import_with(&template, flags, "peds.ydd", &none, "peds.odd", ImportOptions::default()).unwrap_err();
-    assert_eq!(err.to_string(), "drawable dictionaries (.ydd) cannot be imported yet, only exported");
+    let none = |p: &str| -> Result<Vec<u8>, ResourceError> { Err(ResourceError::Format(format!("no {p}"))) };
+    let go = |main: &str| import_with(&template, flags, "peds.ydd", &none, main, ImportOptions::default());
+    assert!(go("peds.odd").unwrap_err().to_string().contains("no peds.odd"));
+    assert_eq!(go("peds.odr").unwrap_err().to_string(), "a .odr file goes onto a .ydr, not onto peds.ydd");
 }
 
 #[test]

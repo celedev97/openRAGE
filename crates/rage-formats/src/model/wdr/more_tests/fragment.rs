@@ -8,7 +8,9 @@ fn fragment() -> (Vec<u8>, Vec<u8>) {
     text(&mut m, 0xF00, "pack:/admiral");
     put(&mut m, 0xB4, S);
     put(&mut m, 0xD4, S + 0x1300);
-    m[0x1F2] = 2;
+    // One group of two children.
+    m[0x1F2] = 1;
+    m[0x1F3] = 2;
     // child 0: a copy of the drawable header without its own shaders, bone 1; child 1: no meshes.
     let header: Vec<u8> = m[..0x50].to_vec();
     m[0x1000..0x1050].copy_from_slice(&header);

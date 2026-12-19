@@ -77,15 +77,25 @@ fn build_file(file: &[u8], written: &rage_resource::Resource) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
-/// The OBJ file's meshes, one per material.
-fn read_obj(obj: &Path) -> Result<Vec<openrage_app::obj::ObjMesh>> {
+/// The OBJ file's meshes, one per material, and a warning for each thing of
+/// the OBJ the writer does not use.
+fn read_obj(obj: &Path, o: &ReplaceOptions) -> Result<Vec<openrage_app::obj::ObjMesh>> {
     let text = fs::read_to_string(obj).with_context(|| format!("reading {}", obj.display()))?;
-    openrage_app::obj::read(&text).with_context(|| format!("reading {}", obj.display()))
+    let meshes = openrage_app::obj::read(&text).with_context(|| format!("reading {}", obj.display()))?;
+    let dir = obj.parent().unwrap_or(Path::new("."));
+    let has_textures = openrage_app::obj::materials(&text, dir).values().any(|m| m.texture.is_some());
+    if o.textures && has_textures {
+        eprintln!(
+            "warning: the textures of the OBJ's materials are not used for Red Dead Redemption 2 drawables; \
+             the drawable keeps its own"
+        );
+    }
+    Ok(meshes)
 }
 
 /// The meshes of one detail level, listed with their materials.
 fn level_meshes(obj: &Path, usable: &[u16], o: &ReplaceOptions) -> Result<Vec<rage_formats::ydr_write::NewMesh>> {
-    let meshes = meshes_of(&read_obj(obj)?, usable, o.shader);
+    let meshes = meshes_of(&read_obj(obj, o)?, usable, o.shader);
     for (material, mesh) in &meshes {
         outln!(
             "{} material {material:<24} → shader {} ({} vertices, {} triangles)",
@@ -112,6 +122,12 @@ pub(crate) fn replace_rdr2_drawable(
     }
     let (file, template) = read_template(node, vpath)?;
     let usable = rage_formats::ydr_write::usable_shaders_rdr2(&template)?;
+    if rage_formats::ydr_write::is_skinned_rdr2(&template)? {
+        eprintln!(
+            "warning: the drawable is skinned; the new vertices take the bones and weights of the nearest vertex of the \
+             original, as an OBJ has none of its own"
+        );
+    }
     let mut levels = Vec::new();
     for f in std::iter::once(obj).chain(o.lods.iter().map(PathBuf::as_path)) {
         levels.push(level_meshes(f, &usable, o)?);

@@ -55,7 +55,7 @@ fn a_written_file_is_read_back_as_the_game_would() {
 
 #[test]
 fn levels_without_template_distances_double_from_fifty_metres() {
-    let levels = Levels { list: vec![(0, 0.0, 0xFF); 4], template_levels: 0, far: 9998.0 };
+    let levels = Levels { list: vec![(Vec::new(), 0.0); 4], template_levels: 0, far: 9998.0 };
     assert_eq!(levels.distances(1), [9998.0; 4]);
     assert_eq!(levels.distances(3), [50.0, 100.0, 9998.0, 9998.0]);
     assert_eq!(levels.distances(4), [50.0, 100.0, 200.0, 9998.0]);
@@ -63,14 +63,10 @@ fn levels_without_template_distances_double_from_fifty_metres() {
 
 #[test]
 fn levels_keep_the_templates_distances_except_for_its_last_level() {
-    let levels =
-        Levels { list: vec![(1, 40.0, 1), (2, 120.0, 2), (0, 0.0, 0), (0, 0.0, 0)], template_levels: 2, far: 120.0 };
+    let list = vec![(vec![1], 40.0), (vec![2], 120.0), (Vec::new(), 0.0), (Vec::new(), 0.0)];
+    let levels = Levels { list, template_levels: 2, far: 120.0 };
     assert_eq!(levels.distances(2), [40.0, 120.0, 120.0, 120.0]);
     assert_eq!(levels.distances(3), [40.0, 100.0, 120.0, 120.0]);
-    assert_eq!(levels.mask_of(0), 1);
-    assert_eq!(levels.mask_of(1), 2);
-    assert_eq!(levels.mask_of(3), 1, "a level the template lacks uses the first level's mask");
-    assert_eq!(levels.mask_of(9), 1);
 }
 
 #[test]

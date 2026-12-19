@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rage_core::game::{Game, prefer};
 use rage_crypto::GtaVKeys;
 use rage_rpf::RpfError;
 use rage_rpf::vfs::{self, Node};
@@ -21,19 +22,19 @@ pub const UPDATE_FOLDER: &str = "update";
 pub const LML_REPLACE_FOLDER: &str = "lml/replace";
 
 /// Whether `game_dir` holds Red Dead Redemption 2 (`RDR2.exe`).
+#[allow(clippy::disallowed_methods)] // reads the programs of one folder: see clippy.toml
 pub fn is_rdr2(game_dir: &Path) -> bool {
-    game_dir.join("RDR2.exe").is_file()
+    Game::programs(game_dir).contains(&Game::Rdr2)
 }
 
 /// The overlay folder's name for the game in `game_dir`: `update` for GTA IV
 /// (the folder holding `GTAIV.exe`), `lml/replace` for RDR2, `mods` otherwise.
+#[allow(clippy::disallowed_methods)] // reads the programs of one folder: see clippy.toml
 pub fn folder_name(game_dir: &Path) -> &'static str {
-    if game_dir.join("GTAIV.exe").is_file() {
-        UPDATE_FOLDER
-    } else if is_rdr2(game_dir) {
-        LML_REPLACE_FOLDER
-    } else {
-        MODS_FOLDER
+    match prefer(&Game::programs(game_dir), &["gta4", "rdr2"]) {
+        Some(Game::Gta4) => UPDATE_FOLDER,
+        Some(Game::Rdr2) => LML_REPLACE_FOLDER,
+        _ => MODS_FOLDER,
     }
 }
 

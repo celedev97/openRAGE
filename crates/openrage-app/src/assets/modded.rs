@@ -14,7 +14,8 @@ use rage_mods::{Change, ChangeKind, CompareMode};
 use super::Asset;
 
 /// Files of a model and its textures (`adder.yft`, `adder_hi.yft`, `adder.ytd`, `adder+hi.ytd`).
-const MODEL_FILES: [&str; 5] = ["yft", "ydr", "ydd", "ytd", "yld"];
+/// GTA V's, then GTA IV's.
+const MODEL_FILES: [&str; 9] = ["yft", "ydr", "ydd", "ytd", "yld", "wft", "wdr", "wdd", "wtd"];
 
 /// What the mods folder changes, as far as assets go.
 #[derive(Debug, Default, Clone)]
@@ -84,6 +85,9 @@ impl Mods {
     /// When the mod that changes `asset` was written, if a mod changes it:
     /// its model or textures, or a folder or archive its model lies in.
     pub fn changed(&self, asset: &Asset) -> Option<SystemTime> {
+        if !asset.source().mods() {
+            return None;
+        }
         let model = asset.model_path.as_deref()?.to_ascii_lowercase();
         let file = model.rsplit('/').next().unwrap_or(&model);
         let stem = model_stem(file)?;
@@ -158,6 +162,14 @@ mod tests {
         assert!(mods.changed(&asset(&format!("{VEHICLES}/extra/car.yft"))).is_some());
         assert!(mods.changed(&asset("update/x64/dlcpacks/addone/dlc.rpf/car.yft")).is_none());
         assert!(!mods.is_empty());
+    }
+
+    #[test]
+    fn only_games_that_load_mods_have_changed_assets() {
+        let mods = Mods::from_changes(&[change("mods.rpf", ChangeKind::NewFile, false)], |_| None);
+        let of = |game| Asset { game, ..asset("mods.rpf/car.yft") };
+        assert!(mods.changed(&of(crate::assets::GTA5)).is_some());
+        assert_eq!(mods.changed(&of(crate::assets::Game::Gta6)), None);
     }
 
     #[test]

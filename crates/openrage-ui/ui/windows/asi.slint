@@ -3,7 +3,7 @@
 
 import { ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { AccentButton, Button, Card, CheckBox, CopyText, Notice, WindowFooter, WindowHeader } from "../widgets.slint";
+import { AccentButton, Button, Card, CheckBox, CopyText, Notice, UnlockDialog, WindowFooter, WindowHeader } from "../widgets.slint";
 
 // An ASI mod of GTA V in the settings.
 export struct AsiRow {
@@ -31,6 +31,9 @@ export component AsiWindow inherits Window {
     in property <bool> proton-set;
     in property <[AsiRow]> mods;
     in property <string> status;
+    in property <bool> edit-mode;
+    in-out property <bool> unlock-visible;
+    callback set-edit-mode(bool);
     callback toggled(string, bool);
     callback install();
     callback proton(bool);
@@ -54,7 +57,13 @@ export component AsiWindow inherits Window {
             }
             AccentButton {
                 text: @tr("Install ASI mod…");
-                clicked => { root.install(); }
+                clicked => {
+                    if (root.edit-mode) {
+                        root.install();
+                    } else {
+                        root.unlock-visible = true;
+                    }
+                }
             }
         }
         ScrollView {
@@ -79,6 +88,20 @@ export component AsiWindow inherits Window {
                         }
                     }
                 }
+                if !root.edit-mode: HorizontalLayout {
+                    spacing: Theme.space-s;
+                    Text {
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                        color: Theme.text-muted;
+                        text: @tr("Read-only. Unlock editing to install or switch ASI mods.");
+                    }
+                    Button {
+                        text: @tr("Unlock editing…");
+                        clicked => { root.unlock-visible = true; }
+                    }
+                }
                 if root.problem != "": Notice {
                     text: root.problem;
                     tone: Theme.danger;
@@ -88,11 +111,23 @@ export component AsiWindow inherits Window {
                     alignment: start;
                     if root.can-fix-proton: AccentButton {
                         text: @tr("Let Proton load the ASI loader");
-                        clicked => { root.proton(true); }
+                        clicked => {
+                            if (root.edit-mode) {
+                                root.proton(true);
+                            } else {
+                                root.unlock-visible = true;
+                            }
+                        }
                     }
                     if root.proton-set: Button {
                         text: @tr("Let Proton use its own DLL again");
-                        clicked => { root.proton(false); }
+                        clicked => {
+                            if (root.edit-mode) {
+                                root.proton(false);
+                            } else {
+                                root.unlock-visible = true;
+                            }
+                        }
                     }
                 }
                 if root.mods.length == 0: Text {
@@ -123,6 +158,7 @@ export component AsiWindow inherits Window {
                                     horizontal-stretch: 0;
                                     text: @tr("On");
                                     checked: m.enabled;
+                                    enabled: root.edit-mode;
                                     accessible-label: @tr("Enable {}", m.name);
                                     toggled => { root.toggled(m.name, self.checked); }
                                 }
@@ -147,5 +183,16 @@ export component AsiWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.unlock-visible: UnlockDialog {
+        folder: "mods";
+        width: root.width;
+        height: root.height;
+        confirm => {
+            root.unlock-visible = false;
+            root.set-edit-mode(true);
+        }
+        cancel => { root.unlock-visible = false; }
     }
 }

@@ -15,17 +15,47 @@ fn visible_order(listing: &Listing, needle: &str, sort_column: i32, sort_descend
 
 /// One row per visible item, with what its context menu offers.
 fn rows(listing: &Listing, visible: &[usize], dup: duplicate_ui::DupGame) -> Vec<FileRow> {
+    let opening = loading::Opening::now();
     visible
         .iter()
         .map(|&i| {
             let item = &listing.items[i];
-            let (as_textures, as_xml) = marks::offers(listing, item);
-            let can_duplicate = duplicate_ui::offered(dup, listing, item);
-            let as_models = marks::offers_models(listing, item);
-            let on_disk = trash_ui::on_disk(listing);
-            FileRow { can_duplicate, as_textures, as_xml, as_models, on_disk, ..file_row(item) }
+            FileRow {
+                can_duplicate: duplicate_ui::offered(dup, listing, item),
+                opening: opening.has_item(listing, item),
+                ..listed_row(listing, item)
+            }
         })
         .collect()
+}
+
+/// The row of an item of `listing` with what its context menu offers there (all but duplicating). "Export to"
+/// converts what a folder or archive holds; a file has its own exports instead.
+pub(crate) fn listed_row(listing: &Listing, item: &Item) -> FileRow {
+    let container = item.kind.is_container();
+    let (as_textures, as_xml) = marks::offers(listing, item);
+    FileRow {
+        as_textures: container && as_textures,
+        as_xml: container && as_xml,
+        as_models: container && marks::offers_models(listing, item),
+        as_audio: container && marks::offers_audio(listing, item),
+        as_openformats: container && marks::offers_openformats(listing, item),
+        on_disk: trash_ui::on_disk(listing),
+        can_reveal: reveal_offered(listing, item),
+        exports: exports::actions(listing, item),
+        ..file_row(item)
+    }
+}
+
+/// Whether "Show in File Explorer" is offered for an item: one on disk or inside an archive on disk; not a file
+/// a mod removed, a package of the history, or an item only the explorer makes up (a texture pool's pages).
+fn reveal_offered(listing: &Listing, item: &Item) -> bool {
+    let place = match &listing.location {
+        Location::History => false,
+        Location::Search { .. } | Location::Changes { .. } => item.vpath.is_some(),
+        _ => !listing.vpath.starts_with('?') && !listing.vpath.starts_with('!'),
+    };
+    place && item.mark != Some(Mark::Removed)
 }
 
 /// Filters and sorts the listing, selects the item named `select`, and returns the rows, the number of items and
@@ -62,9 +92,10 @@ fn location(a: &App) -> Option<&Location> {
 /// The game whose texture names a texture list shows, for its label.
 fn textures_game(a: &App) -> &'static str {
     let textures = matches!(location(a), Some(Location::Textures { .. }));
-    match a.game_dir.as_deref() {
-        Some(d) if textures && is_rdr2_dir(d) => "Red Dead Redemption 2",
-        Some(d) if textures && is_gta4_dir(d) => "GTA IV",
+    let game = a.game_dir.as_deref().filter(|_| textures).and_then(|d| detect::game_of(d, &["rdr2", "gta4"]));
+    match game {
+        Some(Game::Rdr2) => "Red Dead Redemption 2",
+        Some(Game::Gta4) => "GTA IV",
         _ => "",
     }
 }
@@ -106,6 +137,7 @@ pub(super) fn show_archive_mode(ui: &AppWindow, selected_row: Option<usize>) {
     let archive_mode =
         with_app(|a| matches!(location(a), Some(Location::Archive(..) | Location::Gta4(..) | Location::Rpf8(..))));
     ui.set_audio_mode_folder(with_app(|a| matches!(location(a), Some(Location::Audio { .. }))));
+    ui.set_audio_locked(audio_replace_ui::Locked::code(with_app(|a| audio_replace_ui::open_locked(a))));
     ui.set_in_mods(with_app(|a| in_mods(a)));
     ui.set_archive_mode(archive_mode);
     ui.set_entry_selected(archive_mode && selected_row.is_some());
@@ -117,19 +149,23 @@ pub(super) fn show_archive_mode(ui: &AppWindow, selected_row: Option<usize>) {
 pub(super) struct FolderMenu {
     /// Listing the place again.
     pub(super) refresh: bool,
-    /// Showing the folder in the system's file manager: only a real folder on disk (not a texture pool file).
+    /// A folder on disk (not a texture pool file): new folders and imports go there.
+    pub(super) on_disk: bool,
+    /// Showing it in the system's file manager: a folder on disk, or the file on disk it is inside.
     pub(super) reveal: bool,
 }
 
 pub(super) fn folder_menu(listing: Option<&Listing>) -> FolderMenu {
     let Some(l) = listing else { return FolderMenu::default() };
-    FolderMenu { refresh: true, reveal: trash_ui::on_disk(l) }
+    let elsewhere = matches!(l.location, Location::Search { .. } | Location::Changes { .. } | Location::History);
+    FolderMenu { refresh: true, on_disk: trash_ui::on_disk(l), reveal: !elsewhere }
 }
 
 pub(super) fn show_folder_menu(ui: &AppWindow) {
     let menu = with_app(|a| folder_menu(a.listing.as_ref()));
     ui.set_folder_can_refresh(menu.refresh);
-    ui.set_folder_on_disk(menu.reveal);
+    ui.set_folder_on_disk(menu.on_disk);
+    ui.set_folder_can_reveal(menu.reveal);
 }
 
 /// The info column: the mark, the item's own info, or both.

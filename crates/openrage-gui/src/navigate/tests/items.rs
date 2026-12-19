@@ -116,17 +116,17 @@ fn a_file_row_describes_a_plain_file() {
         (row.icon.as_str(), row.kind.as_str(), row.size.as_str(), row.info.as_str()),
         ("text", "Text", "2.0K", "")
     );
-    assert!(row.can_edit_text && !row.can_open && !row.can_view && !row.is_model && !row.is_meta);
+    assert!(row.can_edit_text && !row.can_open && !row.can_view && !row.is_meta);
     assert_eq!((row.mark, row.dim), (0, false));
 }
 
 #[test]
 fn a_file_row_of_a_model_can_be_viewed_and_exported() {
     let row = file_row(&Item { size: 10, ..item("adder.ydr", ItemKind::Resource) });
-    assert!(row.is_model && row.can_view && row.is_openformats && row.can_import_openformats);
+    assert!(row.can_view && row.can_import_openformats);
     assert_eq!((row.icon.as_str(), row.kind.as_str(), row.size.as_str()), ("model", "Drawable", "10B"));
     let dict = file_row(&item("adder.ydd", ItemKind::Resource));
-    assert!(dict.is_openformats && !dict.can_import_openformats);
+    assert!(dict.can_import_openformats);
 }
 
 #[test]

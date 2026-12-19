@@ -24,7 +24,7 @@ fn window() -> Option<AsiWindow> {
 
 /// The open game if it is GTA V (the only game with ASI mods).
 fn gta5_dir() -> Option<PathBuf> {
-    with_app(|a| a.game_dir.clone()).filter(|d| detect::is_gta5_dir(d))
+    with_app(|a| a.game_dir.clone()).filter(|d| matches!(detect::game_of(d, &["gta5"]), Some(Game::Gta5(_))))
 }
 
 /// Enables Mods → ASI mods… for GTA V, shows or hides the hint above the
@@ -88,6 +88,7 @@ pub(crate) fn open_asi_window(ui: &AppWindow) {
         }
     };
     win.set_theme_mode(ui.get_theme_mode());
+    win.set_edit_mode(ui.get_edit_mode());
     crate::accent::apply(&win);
     fill(&win);
     let _ = win.show();
@@ -132,7 +133,16 @@ fn fill(win: &AsiWindow) {
     win.set_mods(ModelRc::new(VecModel::from(rows)));
 }
 
+/// The window follows the main window's edit mode.
+pub(crate) fn set_edit_mode(on: bool) {
+    if let Some(win) = window() {
+        win.set_edit_mode(on);
+    }
+}
+
 fn wire(win: &AsiWindow, ui: &AppWindow) {
+    let main = ui.as_weak();
+    win.on_set_edit_mode(move |on| with_ui(&main, |ui| ui.set_edit_mode(on)));
     let w = win.as_weak();
     win.on_refresh(move || {
         if let Some(win) = w.upgrade() {

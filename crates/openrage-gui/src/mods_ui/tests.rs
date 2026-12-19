@@ -86,7 +86,8 @@ fn installing_without_a_package_does_nothing() {
     install_app(Some(&game_path(&s)));
     let ui = headless();
     install_package(&ui);
-    assert!(!ui.get_oiv_running());
+    assert_eq!(ui.get_status(), "");
+    assert!(oiv_install_ui::window().is_none());
 }
 
 #[test]
@@ -107,38 +108,13 @@ fn opening_a_package_without_a_game_does_nothing() {
     assert_eq!(ui.get_status(), "");
 }
 
-/// Shows the package preview with `description` and returns (visible height, full text height) of it.
-fn description_heights(description: &str) -> (f32, f32) {
-    use i_slint_backend_testing::ElementHandle;
-    let ui = headless();
-    ui.window().set_size(slint::LogicalSize::new(1200.0, 900.0));
-    ui.set_oiv_title("Pack 1.0".into());
-    ui.set_oiv_description(description.into());
-    ui.set_oiv_changes("add      x64/a.rpf".into());
-    ui.set_oiv_visible(true);
-    ui.show().expect("the testing backend shows the window");
-    let one = |id: &str| {
-        ElementHandle::find_by_element_id(&ui, id).next().unwrap_or_else(|| panic!("no element {id}")).size().height
-    };
-    let heights = (one("AppWindow::oiv-description-view"), one("AppWindow::oiv-description-text"));
-    ui.hide().expect("hide");
-    heights
-}
-
 #[test]
-fn a_long_package_description_scrolls_instead_of_being_cut_off() {
-    let lines = (1..=40).map(|i| format!("Line {i} of the readme.")).collect::<Vec<_>>().join("\n");
-    let paragraph = "A single very long paragraph without any line breaks in it. ".repeat(60);
-    for long in [lines, paragraph] {
-        let (visible, full) = description_heights(&long);
-        assert!(visible > 40.0, "the description keeps a few lines visible ({visible})");
-        assert!(full > visible * 2.0, "the whole text is laid out to scroll through ({full} vs {visible})");
-    }
-}
-
-#[test]
-fn a_short_package_description_takes_only_its_own_height() {
-    let (visible, full) = description_heights("Replaces the police car.");
-    assert_eq!(visible, full);
-    assert!(visible < 40.0, "one line, no empty area ({visible})");
+fn the_changes_of_a_package_are_counted_by_its_group() {
+    let s = game_folder();
+    let game = game_path(&s);
+    assert_eq!(recorded(&game, "Pack 1.0"), 0);
+    journal(&s).grouped(Some("Pack 1.0")).record_created("a.rpf", "Created a.rpf").unwrap();
+    journal(&s).grouped(Some("Pack 1.0")).record_created("b.rpf", "Created b.rpf").unwrap();
+    journal(&s).grouped(Some("Other")).record_created("c.rpf", "Created c.rpf").unwrap();
+    assert_eq!((recorded(&game, "Pack 1.0"), recorded(&game, "Other")), (2, 1));
 }

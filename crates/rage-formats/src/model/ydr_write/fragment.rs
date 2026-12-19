@@ -3,11 +3,12 @@
 
 use rage_resource::{Resource, ResourceError};
 
-use crate::drawable::{VERSION_YFT_ENHANCED, first_physics_lod};
+use super::is_fragment;
+use crate::drawable::first_physics_lod;
 
 /// (drawable, bone tag) of every fragment child with a model, each drawable once.
 pub(super) fn child_drawables(res: &Resource) -> Result<Vec<(u64, u16)>, ResourceError> {
-    if res.version != VERSION_YFT_ENHANCED {
+    if !is_fragment(res) {
         return Ok(Vec::new());
     }
     let Some(lod) = first_physics_lod(res)? else { return Ok(Vec::new()) };

@@ -1,0 +1,80 @@
+import { Button } from "../widgets.slint";
+
+// The titles and icons of the "Export to …" entries of a file's context menu. The entries a file has come from
+// `exports::of` in the explorer (crates/openrage-gui/src/exports.rs), by their action.
+export global ExportNames {
+    pure public function title(action: string) -> string {
+        if (action == "export:png") {
+            return @tr("Export to PNG…");
+        }
+        if (action == "export:dds") {
+            return @tr("Export to DDS…");
+        }
+        if (action == "export:gltf") {
+            return @tr("Export to glTF…");
+        }
+        if (action == "export:openformats") {
+            return @tr("Export to openFormats…");
+        }
+        if (action == "export:xml") {
+            return @tr("Export to XML…");
+        }
+        if (action == "export:text") {
+            return @tr("Export to text…");
+        }
+        if (action == "export:swf") {
+            return @tr("Export to SWF…");
+        }
+        if (action == "export:wav") {
+            return @tr("Export to WAV…");
+        }
+        return action;
+    }
+
+    pure public function icon(action: string) -> image {
+        if (action == "export:png" || action == "export:dds") {
+            return @image-url("../icons/menu/image.svg");
+        }
+        if (action == "export:gltf") {
+            return @image-url("../icons/menu/model.svg");
+        }
+        if (action == "export:wav") {
+            return @image-url("../icons/menu/audio.svg");
+        }
+        if (action == "export:xml" || action == "export:text") {
+            return @image-url("../icons/menu/text.svg");
+        }
+        return @image-url("../icons/menu/export.svg");
+    }
+}
+
+// One button for exporting textures: "Export to" with PNG and DDS, titled as in the context menu.
+export component TextureExport inherits Rectangle {
+    in property <bool> enabled: true;
+    // `png` or `dds`.
+    callback export(string);
+    horizontal-stretch: 0;
+    min-width: button.min-width;
+    preferred-width: button.preferred-width;
+    min-height: button.min-height;
+    preferred-height: button.preferred-height;
+    menu := ContextMenuArea {
+        button := Button {
+            width: 100%;
+            height: 100%;
+            text: @tr("Export to");
+            icon: @image-url("../icons/image.svg");
+            colorize-icon: true;
+            enabled: root.enabled;
+            clicked => { menu.show({ x: 0, y: root.height }); }
+        }
+        Menu {
+            for format in ["png", "dds"]: MenuItem {
+                title: ExportNames.title("export:" + format);
+                icon: ExportNames.icon("export:" + format);
+                enabled: root.enabled;
+                activated => { root.export(format); }
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 //! An audio container in a small player of its own: its tracks (name hash, sample rate, codec, length), play,
-//! pause, stop, previous and next, a position bar and the volume, three options and export as WAV.
+//! pause, stop, previous and next, a position bar and the volume, three options, export as WAV, and replacing,
+//! importing and deleting sounds (the main window's dialog asks where to write them).
 
 use std::rc::Rc;
 
@@ -30,6 +31,8 @@ pub(crate) struct Track {
 struct State {
     id: u64,
     vpath: String,
+    /// Where the container was read from: the game or a modded copy.
+    origin: Option<Origin>,
     awc: Option<Arc<Awc>>,
     tracks: Vec<Track>,
     /// The track that plays or is paused, and its sound once decoded.
@@ -164,15 +167,62 @@ pub(crate) fn open(ui: &AppWindow, vpath: &str) {
         forget(id);
         return;
     }
+    read(&win, id, vpath, Some(loading::file(ui, vpath)), loaded);
+}
+
+/// A container as read, and whether it comes from a modded copy.
+type Read = Result<(Arc<Awc>, Origin), String>;
+
+/// Reads the container at `vpath` in the background, then `then` shows it in the window `id`. `loading` runs
+/// until then.
+fn read(win: &SoundWindow, id: u64, vpath: &str, loading: Option<loading::Loading>, then: fn(&SoundWindow, u64, Read)) {
     let list = container_window::list(vpath);
     let weak = win.as_weak();
     std::thread::spawn(move || {
         let awc = list().and_then(|listing| match listing.location {
-            Location::Audio { awc } => Ok(awc),
+            Location::Audio { awc } => Ok((awc, listing.origin)),
             _ => Err("This file is not an audio container.".to_owned()),
         });
-        let _ = weak.upgrade_in_event_loop(move |win| loaded(&win, id, awc));
+        let _ = weak.upgrade_in_event_loop(move |win| {
+            then(&win, id, awc);
+            drop(loading);
+        });
     });
+}
+
+/// Reads the containers of the open windows again (after a change to one, or its undoing).
+pub(crate) fn reload() {
+    let open: Vec<_> =
+        OPEN.with(|o| o.borrow().iter().map(|(id, w, s)| (*id, w.clone_strong(), s.borrow().vpath.clone())).collect());
+    for (id, win, vpath) in open {
+        read(&win, id, &vpath, None, reloaded);
+    }
+}
+
+/// The container is read again: its tracks as they are now; one that is the same plays on.
+fn reloaded(win: &SoundWindow, id: u64, awc: Read) {
+    let Some(state) = state_of(id) else { return };
+    let (awc, origin) = match awc {
+        Ok(read) => read,
+        Err(e) => return win.set_status(failed(format!("Cannot read the container again: {e}")).into()),
+    };
+    {
+        let mut s = state.borrow_mut();
+        s.origin = Some(origin);
+        if s.awc.as_ref().is_some_and(|old| old.data == awc.data) {
+            return;
+        }
+        s.generation += 1;
+        s.timer.stop();
+        (s.current, s.pcm, s.output, s.start) = (None, None, None, 0.0);
+        s.tracks = tracks(&awc);
+        s.awc = Some(awc);
+    }
+    show_tracks(win, &state);
+    win.set_current(-1);
+    win.set_picked(win.get_picked().min(state.borrow().tracks.len() as i32 - 1));
+    win.set_status(SharedString::new());
+    refresh(win, &state);
 }
 
 /// The state of the window `id`, while it is open.
@@ -181,13 +231,14 @@ fn state_of(id: u64) -> Option<Shared> {
 }
 
 /// The container is read (or could not be).
-fn loaded(win: &SoundWindow, id: u64, awc: Result<Arc<Awc>, String>) {
+fn loaded(win: &SoundWindow, id: u64, awc: Read) {
     let Some(state) = state_of(id) else { return };
     win.set_loading(false);
     match awc {
-        Ok(awc) => {
+        Ok((awc, origin)) => {
             {
                 let mut s = state.borrow_mut();
+                s.origin = Some(origin);
                 s.tracks = tracks(&awc);
                 s.awc = Some(awc);
             }
@@ -218,6 +269,9 @@ fn show_tracks(win: &SoundWindow, state: &Shared) {
             length: browser::seconds(t.secs).into(),
         })
         .collect();
+    let game_dir = game_dir();
+    let locked = s.awc.as_ref().and_then(|a| audio_replace_ui::locked(a, game_dir.as_deref()));
+    win.set_locked(audio_replace_ui::Locked::code(locked));
     win.set_summary(summary(&s.tracks).into());
     win.set_tracks(ModelRc::new(VecModel::from(rows)));
 }
@@ -357,6 +411,36 @@ fn export(win: &SoundWindow, state: &Shared, all: bool) {
     });
 }
 
+/// An action of the Edit menu on the container and, for a sound, the id of the picked one. The main window asks
+/// where to write and shows how it went, so it comes to the front.
+fn edit(ui: &AppWindow, win: &SoundWindow, state: &Shared, action: &str) {
+    let s = state.borrow();
+    // 3: a stream, whose channels can be replaced.
+    let locked = win.get_locked();
+    let Some(origin) = s.origin.filter(|_| locked == 0 || (locked == 3 && action == "replace")) else { return };
+    let opened = audio_replace_ui::Opened { vpath: s.vpath.clone(), origin };
+    let picked = usize::try_from(win.get_picked()).ok().and_then(|i| s.tracks.get(i)).map(|t| t.id);
+    match (action, picked) {
+        ("import", _) => audio_replace_ui::pick_import(ui, opened),
+        ("replace", Some(id)) => audio_replace_ui::pick_replacement(ui, opened, id),
+        ("delete", Some(id)) => delete(ui, win, &opened, id),
+        _ => {}
+    }
+}
+
+/// Deletes the sound `id`, once editing is unlocked.
+fn delete(ui: &AppWindow, win: &SoundWindow, opened: &audio_replace_ui::Opened, id: u32) {
+    if !ui.get_edit_mode() {
+        win.set_status("Editing is locked: unlock it in the main window, then delete the track.".into());
+        ui.set_unlock_visible(true);
+        bring_to_front(ui);
+    } else if ui.get_busy() {
+        win.set_status("Another change is being written.".into());
+    } else {
+        audio_replace_ui::delete(ui, opened, vec![id]);
+    }
+}
+
 fn wire(ui: &AppWindow, win: &SoundWindow, state: &Shared) {
     let with = |f: fn(&SoundWindow, &Shared)| {
         let (weak, state) = (win.as_weak(), Rc::downgrade(state));
@@ -417,6 +501,15 @@ fn wire(ui: &AppWindow, win: &SoundWindow, state: &Shared) {
             });
             with_ui(&main, save_settings);
             show_tracks(&win, &state);
+        }
+    });
+    let main = ui.as_weak();
+    win.on_edit({
+        let (weak, shared) = (win.as_weak(), Rc::downgrade(state));
+        move |action| {
+            if let (Some(win), Some(state)) = (weak.upgrade(), shared.upgrade()) {
+                with_ui(&main, |ui| edit(ui, &win, &state, &action));
+            }
         }
     });
     win.on_export_all(with(|win, state| export(win, state, true)));

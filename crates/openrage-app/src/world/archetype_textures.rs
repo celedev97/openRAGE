@@ -8,18 +8,23 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rage_core::hash::joaat;
+use rage_core::game::Game;
 use rage_crypto::GtaVKeys;
 
 use super::{Files, World, shared};
 use crate::models::LoadedModel;
+
+/// Whether the folder holds a program of GTA V, whatever else it holds.
+fn holds_gta5(game_dir: &Path) -> bool {
+    matches!(crate::detect::game_of(game_dir, &["gta5"]), Some(Game::Gta5(_)))
+}
 
 /// Adds to `model` (from file `vpath`) the textures it lacks from its
 /// archetype's dictionary (first one in the same folder) and the ones above it. Only when the world was
 /// read before (its cache, also an older one: archetypes keep their
 /// dictionaries): it is not read for one model.
 pub fn add_archetype_textures(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpath: &str, model: &mut LoadedModel) {
-    if !model.lacks_textures() || !crate::detect::is_gta5_dir(game_dir) {
+    if !model.lacks_textures() || !holds_gta5(game_dir) {
         return;
     }
     crate::models::add_folder_dictionary(game_dir, keys.clone(), vpath, model);
@@ -28,7 +33,10 @@ pub fn add_archetype_textures(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, vpat
     }
     let Some(known) = known(game_dir) else { return };
     let Some(own) = archetype_dictionary(&known.world, model_name(vpath)) else { return };
-    let read = |txd: &str| known.texture_file(txd).and_then(|p| shared::read(game_dir, keys.clone(), p));
+    let read = |txd: &str| {
+        let (name, path) = known.files.texture_file(txd)?;
+        Some((name.to_owned(), shared::read(game_dir, keys.clone(), path)?))
+    };
     shared::add_textures(model, Some(own), &known.world.parents, &read);
 }
 
@@ -41,35 +49,18 @@ fn model_name(vpath: &str) -> &str {
 /// The texture dictionary of archetype `name`: the files name many
 /// archetypes by hash only (`hash_949F49C7`).
 pub(super) fn archetype_dictionary<'a>(world: &'a World, name: &str) -> Option<&'a str> {
-    let lower = name.to_ascii_lowercase();
-    let hash = joaat(&lower);
-    [name.to_owned(), lower, format!("hash_{hash:08X}"), format!("hash_{hash:08x}")]
-        .iter()
-        .find_map(|n| world.archetypes.get(n))
-        .and_then(|a| a.textures.as_deref())
+    super::find_named(&world.archetypes, name).and_then(|(_, a)| a.textures.as_deref())
 }
 
 /// What a game's archetypes and texture files are, read once.
 struct Known {
     world: World,
     files: Files,
-    /// Texture dictionary names by their hash: archetypes whose dictionary
-    /// the files name by hash only (`hash_3e6225a8`).
-    by_hash: HashMap<u32, String>,
 }
 
 impl Known {
     fn new(world: World, files: Files) -> Self {
-        let by_hash = files.textures.keys().map(|n| (joaat(&n.to_ascii_lowercase()), n.clone())).collect();
-        Self { world, files, by_hash }
-    }
-
-    /// The file of texture dictionary `txd` (a name or `hash_…`).
-    fn texture_file(&self, txd: &str) -> Option<&String> {
-        self.files.textures.get(txd).or_else(|| {
-            let hash = u32::from_str_radix(txd.strip_prefix("hash_")?, 16).ok()?;
-            self.files.textures.get(self.by_hash.get(&hash)?)
-        })
+        Self { world, files }
     }
 }
 
@@ -90,11 +81,13 @@ fn known(game_dir: &Path) -> Option<Arc<Known>> {
 
 #[cfg(test)]
 mod tests {
+    use rage_core::hash::joaat;
+
     use super::*;
     use crate::world::Archetype;
 
     fn archetype(txd: &str) -> Archetype {
-        Archetype { textures: Some(txd.to_owned()), drawables: None, interior: Vec::new() }
+        Archetype { textures: Some(txd.to_owned()), drawables: None, shadow_proxy: false, interior: Vec::new() }
     }
 
     #[test]
@@ -113,11 +106,20 @@ mod tests {
     fn dictionaries_named_by_hash_are_found_by_name() {
         let mut files = Files::default();
         files.textures.insert("apa_mp_apa_yacht_light".into(), "x.rpf/apa_mp_apa_yacht_light.ytd".into());
-        let known = Known::new(World::default(), files);
-        let path = Some(&"x.rpf/apa_mp_apa_yacht_light.ytd".to_owned());
-        assert_eq!(known.texture_file("apa_mp_apa_yacht_light"), path);
+        let found = Some(("apa_mp_apa_yacht_light", "x.rpf/apa_mp_apa_yacht_light.ytd"));
+        assert_eq!(files.texture_file("apa_mp_apa_yacht_light"), found);
+        assert_eq!(files.texture_file("APA_MP_APA_Yacht_Light"), found);
         let hash = joaat("apa_mp_apa_yacht_light");
-        assert_eq!(known.texture_file(&format!("hash_{hash:08x}")), path);
-        assert_eq!(known.texture_file("hash_zz"), None);
+        assert_eq!(files.texture_file(&format!("hash_{hash:08x}")), found);
+        assert_eq!(files.texture_file(&format!("HASH_{hash:08X}")), found);
+        assert_eq!(files.texture_file("hash_zz"), None);
+    }
+
+    #[test]
+    fn dictionaries_known_by_their_hash_only_are_found_in_either_case() {
+        // RDR2: the files of unknown names are listed by their hash, archetypes name them so too.
+        let mut files = Files::default();
+        files.textures.insert("hash_3e6225a8".into(), "x.rpf/hash/3e6225a8.ytd".into());
+        assert_eq!(files.texture_file("hash_3E6225A8"), Some(("hash_3e6225a8", "x.rpf/hash/3e6225a8.ytd")));
     }
 }

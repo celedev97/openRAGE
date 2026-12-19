@@ -1,4 +1,4 @@
-use crate::texture::{Dimension, Format, Texture};
+use crate::texture::{Dimension, Format, Texture, mip_side};
 
 fn texture(format: Format, width: u32, height: u32, levels: u32) -> Texture {
     Texture {
@@ -157,6 +157,33 @@ fn level_sizes_halve_and_stop_at_one_block() {
     let t = texture(Format::BC1_UNORM, 16, 8, 5);
     let sizes: Vec<_> = (0..5).map(|l| t.level_size(l)).collect();
     assert_eq!(sizes, [Some(64), Some(16), Some(8), Some(8), Some(8)]);
+}
+
+#[test]
+fn mip_sides_halve_and_stay_at_one_for_any_level() {
+    assert_eq!([0, 1, 2, 3, 4].map(|l| mip_side(16, l)), [16, 8, 4, 2, 1]);
+    assert_eq!(mip_side(0, 0), 1);
+    assert_eq!(mip_side(u32::MAX, 31), 1);
+    assert_eq!(mip_side(u32::MAX, 32), 1);
+    assert_eq!(mip_side(16, u32::MAX), 1);
+}
+
+#[test]
+fn levels_past_the_width_in_bits_are_one_block() {
+    // Found by fuzzing: a texture with 32 or more levels overflowed the shift.
+    let t = texture(Format::BC1_UNORM, 16, 16, 40);
+    assert_eq!(t.level_size(39), Some(8));
+    assert_eq!(t.level_size(u32::MAX), Some(8));
+    assert_eq!(t.expected_size(), Some(128 + 32 + 8 * 38));
+}
+
+#[test]
+fn sizes_no_usize_holds_are_none() {
+    assert_eq!(Format::R8G8B8A8_UNORM.pitch(u32::MAX, u32::MAX), None);
+    assert_eq!(Format::BC1_UNORM.pitch(u32::MAX, u32::MAX), Some((8 << 30, 8 << 60)));
+    assert_eq!(texture(Format::R8G8B8A8_UNORM, u32::MAX, u32::MAX, 1).expected_size(), None);
+    let cube = Texture { depth: 6, dimension: Dimension::Cube, ..texture(Format::BC1_UNORM, u32::MAX, u32::MAX, 1) };
+    assert_eq!(cube.expected_size(), None);
 }
 
 #[test]

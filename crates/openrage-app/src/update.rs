@@ -419,7 +419,7 @@ fn install_folder(
 }
 
 /// The SHA-256 a `sha256sum` listing gives for `name`.
-fn expected_hash(sums: &str, name: &str) -> Option<String> {
+pub(crate) fn expected_hash(sums: &str, name: &str) -> Option<String> {
     sums.lines().find_map(|line| {
         let (hash, file) = line.trim().split_once(char::is_whitespace)?;
         (file.trim().trim_start_matches('*') == name && hash.len() == 64).then(|| hash.to_ascii_lowercase())

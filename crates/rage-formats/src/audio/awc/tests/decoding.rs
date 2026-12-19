@@ -199,3 +199,17 @@ fn a_damaged_opus_packet_is_an_error() {
     let err = message(decode_opus(&unit, 1, 10).unwrap_err());
     assert!(err.starts_with("damaged audio container: Opus packet"), "{err}");
 }
+
+#[test]
+fn adpcm_reserves_no_more_than_the_data_holds() {
+    // A sample count from the file must not decide the allocation.
+    assert!(decode_adpcm(&[], usize::MAX).is_empty());
+}
+
+#[test]
+fn a_sound_claiming_billions_of_samples_decodes_what_is_there() {
+    // Found by fuzzing: a 75-byte file asked for 8 GB up front.
+    let streams = [(1, vec![(CHUNK_FORMAT, format_chunk(u32::MAX, 8000, 0)), (CHUNK_DATA, pcm_bytes(&[1, 2, 3, 4]))])];
+    let awc = Awc::parse(build(0, &streams), None).unwrap();
+    assert_eq!(awc.decode_sound(0).unwrap().samples, [1, 2, 3, 4]);
+}

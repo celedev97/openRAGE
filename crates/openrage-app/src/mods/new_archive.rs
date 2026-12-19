@@ -21,7 +21,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use rage_rpf::{ArchiveWriter, entry_for, vfs};
 
-use crate::batch::Game;
+use crate::batch::{Game, game_of};
 use crate::journal::Journal;
 use crate::mods::install::mods_dir_or_create;
 
@@ -68,12 +68,12 @@ pub fn placement(game_dir: Option<&Path>, dest: &Path) -> Result<Placement> {
     let Some(game_dir) = game_dir else { return Ok(Placement::File(dest)) };
     let game = absolute(game_dir)?;
     let Ok(rel) = dest.strip_prefix(&game) else { return Ok(Placement::File(dest)) };
-    let kind = Game::of(game_dir);
-    if kind != Game::Gta5 {
+    let kind = game_of(game_dir);
+    if !matches!(kind, Game::Gta5(_)) {
         bail!(
             "new archives can only be created for GTA V so far, and {} is the folder of {}",
             game.display(),
-            game_name(kind)
+            kind.name()
         );
     }
     let rel = mods_relative(rel, rage_mods::overlay::folder_name(game_dir))
@@ -282,13 +282,4 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
         return PathBuf::from(plain);
     }
     path
-}
-
-fn game_name(game: Game) -> &'static str {
-    match game {
-        Game::Gta5 => "GTA V",
-        Game::Gta4 => "GTA IV",
-        Game::Rdr2 => "RDR2",
-        Game::Gta6 => "GTA VI",
-    }
 }

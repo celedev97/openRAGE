@@ -1,4 +1,4 @@
-//! Writing collisions of GTA V Enhanced: a triangle mesh as a bound with a
+//! Writing collisions of GTA V (the same in Legacy and Enhanced): a triangle mesh as a bound with a
 //! bounding volume hierarchy (`phBoundBVH`, type 8), in place of the
 //! collision of a `.ybn` or of a drawable (`.ydr`, at `0xC8`).
 //!
@@ -36,7 +36,7 @@ use rage_resource::{Resource, ResourceError};
 
 use crate::ybn::kind;
 
-mod geometry;
+pub(super) mod geometry;
 
 use geometry::{Built, build_geometry, sub};
 
@@ -45,9 +45,9 @@ const GFX: u64 = 0x6000_0000;
 const BVH_BOUND_SIZE: usize = 0x150;
 const BVH_SIZE: usize = 0x80;
 /// Most polygons in a leaf.
-const LEAF_ITEMS: usize = 4;
+pub(super) const LEAF_ITEMS: usize = 4;
 /// Most nodes of a subtree with a header of its own (2048 bytes).
-const SUBTREE_NODES: usize = 128;
+pub(super) const SUBTREE_NODES: usize = 128;
 /// Most vertices and polygons of one bound (indices are 15 bits).
 pub const MAX_TRIANGLES: usize = 0x7FFF;
 
@@ -99,7 +99,7 @@ pub fn can_donate(res: &Resource, ydr: bool) -> bool {
     collision_of(res, ydr).ok().and_then(|at| find_bvh(res, at, 0)).is_some()
 }
 
-fn check_mesh(mesh: &CollisionMesh) -> Result<(), ResourceError> {
+pub(super) fn check_mesh(mesh: &CollisionMesh) -> Result<(), ResourceError> {
     let n = mesh.positions.len();
     if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
         return Err(bad("the collision has no triangles"));

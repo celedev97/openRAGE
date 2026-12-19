@@ -409,6 +409,7 @@ mod tests {
             name_hash: 1,
             textures: vec!["shade".into(), pal.into()],
             samplers: vec![(param::LYR0_DIFFUSE_TEX, "shade".into()), (param::TINT_PALETTE_TEX, pal.into())],
+            ..Default::default()
         };
         let tex = |name: &str, w: u32, h: u32, data: Vec<u8>| Texture {
             name: name.into(),

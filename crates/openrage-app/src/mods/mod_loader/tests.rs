@@ -32,23 +32,23 @@ fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
 #[test]
 fn a_mods_folder_without_loader_or_plugin_lacks_both() {
     let g = game("both", &[]);
-    assert_eq!(missing(&g), Some(Missing { plugin: true, asi_loader: true }));
-    let hint = Missing { plugin: true, asi_loader: true }.hint();
+    assert_eq!(missing(&g), Some(Missing { plugin: true, asi_loader: true, enhanced: false }));
+    let hint = Missing { plugin: true, asi_loader: true, enhanced: false }.hint();
     assert!(hint.contains("neither an ASI loader nor a plugin"), "{hint}");
     assert!(hint.contains("Ultimate ASI Loader and the RageOpenV") && hint.contains("put them"), "{hint}");
-    assert_eq!(Missing { plugin: true, asi_loader: true }.downloads(), [ASI_LOADER, RAGEOPENV]);
+    assert_eq!(Missing { plugin: true, asi_loader: true, enhanced: false }.downloads(), [ASI_LOADER, RAGEOPENV]);
 }
 
 #[test]
 fn only_what_is_missing_is_offered() {
     let g = game("plugin", &[("dinput8.dll", LOADER)]);
     let m = missing(&g).unwrap();
-    assert_eq!((m, m.downloads()), (Missing { plugin: true, asi_loader: false }, vec![RAGEOPENV]));
+    assert_eq!((m, m.downloads()), (Missing { plugin: true, asi_loader: false, enhanced: false }, vec![RAGEOPENV]));
     assert!(m.hint().contains("no plugin that loads it") && m.hint().contains("put it"), "{}", m.hint());
 
     let g = game("loader", &[("OpenIV.asi", b"MZ")]);
     let m = missing(&g).unwrap();
-    assert_eq!((m, m.downloads()), (Missing { plugin: false, asi_loader: true }, vec![ASI_LOADER]));
+    assert_eq!((m, m.downloads()), (Missing { plugin: false, asi_loader: true, enhanced: false }, vec![ASI_LOADER]));
     assert!(m.hint().contains("no ASI loader for the plugin"), "{}", m.hint());
 }
 
@@ -60,7 +60,7 @@ fn nothing_is_missing_with_a_loader_and_any_of_the_plugins() {
     }
     // Another ASI mod loads nothing from the mods folder.
     let g = game("other", &[("dinput8.dll", LOADER), ("NativeTrainer.asi", b"MZ")]);
-    assert_eq!(missing(&g), Some(Missing { plugin: true, asi_loader: false }));
+    assert_eq!(missing(&g), Some(Missing { plugin: true, asi_loader: false, enhanced: false }));
 }
 
 #[test]
@@ -101,7 +101,7 @@ fn installed_files_fill_the_gaps_and_undo_removes_them() {
     let undone = Journal::new(&g.join("mods")).undo_group("Mods folder loader").unwrap();
     assert_eq!(undone.len(), 1);
     assert!(!g.join("RageOpenV.asi").exists());
-    assert_eq!(missing(&g), Some(Missing { plugin: true, asi_loader: false }));
+    assert_eq!(missing(&g), Some(Missing { plugin: true, asi_loader: false, enhanced: false }));
 }
 
 #[test]
@@ -110,4 +110,26 @@ fn the_downloads_are_pinned_releases_on_github() {
         assert!(d.url.starts_with(d.page) && d.url.contains("/releases/download/v"), "{}", d.url);
         assert!(d.sha256.len() == 64 && d.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
     }
+}
+
+#[test]
+fn enhanced_gets_the_loader_as_xinput1_4_and_legacy_as_dinput8() {
+    let both = |enhanced| Missing { plugin: true, asi_loader: true, enhanced };
+    assert_eq!(both(true).downloads(), [ASI_LOADER_ENHANCED, RAGEOPENV]);
+    assert_eq!(both(false).downloads(), [ASI_LOADER, RAGEOPENV]);
+    // The same file of the same release, only under another name.
+    assert_eq!(ASI_LOADER_ENHANCED.install_as, "xinput1_4.dll");
+    assert_eq!(
+        (ASI_LOADER_ENHANCED.url, ASI_LOADER_ENHANCED.sha256, ASI_LOADER_ENHANCED.file),
+        (ASI_LOADER.url, ASI_LOADER.sha256, ASI_LOADER.file)
+    );
+}
+
+#[test]
+fn an_enhanced_game_with_a_dinput8_loader_still_lacks_a_loader() {
+    let g = game("enhanced-dinput8", &[("dinput8.dll", LOADER), ("RageOpenV.asi", b"MZ")]);
+    fs::write(g.join("GTA5_Enhanced.exe"), b"MZ").unwrap();
+    let m = missing(&g).unwrap();
+    assert_eq!(m, Missing { plugin: false, asi_loader: true, enhanced: true });
+    assert_eq!(m.downloads(), [ASI_LOADER_ENHANCED]);
 }

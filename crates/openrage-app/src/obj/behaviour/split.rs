@@ -10,6 +10,7 @@ fn mesh(vertices: usize) -> NewMesh {
         indices: (0..vertices as u32 / 3 * 3).collect(),
         bones: (0..vertices).map(|i| i as u16).collect(),
         blend: vec![Blend::default(); vertices],
+        ..Default::default()
     }
 }
 

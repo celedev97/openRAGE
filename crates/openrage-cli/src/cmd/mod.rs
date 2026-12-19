@@ -17,6 +17,7 @@ mod update;
 mod verify;
 mod verify_gta4;
 mod verify_rdr2;
+pub(crate) mod verify_route;
 mod view;
 
 pub(crate) use archive::*;

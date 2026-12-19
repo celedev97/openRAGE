@@ -9,6 +9,11 @@ use common::Scratch;
 use openrage_app::detect::{self, collect_archives, collect_rpfs};
 use openrage_app::setup::{self, KeyBlobRequired};
 
+/// Whether the folder holds the game of `key` (see [`detect::game_of`]).
+fn is(dir: &std::path::Path, key: &str) -> bool {
+    detect::game_of(dir, &[key]).is_some()
+}
+
 fn with(files: &[&str]) -> Scratch {
     let s = Scratch::new("games");
     for f in files {
@@ -44,12 +49,12 @@ fn each_game_is_told_by_its_program() {
 #[test]
 fn the_kinds_of_game_folder_exclude_each_other_where_they_must() {
     let v = with(&["GTA5.exe"]);
-    assert!(detect::is_gta5_dir(v.path()) && !detect::is_rdr2_dir(v.path()) && !detect::is_gta6_dir(v.path()));
+    assert!(is(v.path(), "gta5") && !is(v.path(), "rdr2") && !is(v.path(), "gta6"));
     let rdr = with(&["RDR2.exe"]);
-    assert!(detect::is_rdr2_dir(rdr.path()) && !detect::is_gta5_dir(rdr.path()));
+    assert!(is(rdr.path(), "rdr2") && !is(rdr.path(), "gta5"));
     let four = with(&["GTAIV.exe", "game_scarlett_master.exe"]);
-    assert!(!detect::is_gta6_dir(four.path()), "GTA IV wins over a stray program");
-    assert!(!detect::is_gta5_dir(four.path()));
+    assert!(!is(four.path(), "gta6"), "GTA IV wins over a stray program");
+    assert!(!is(four.path(), "gta5"));
     assert!(!detect::is_game_dir(&four.join("missing")));
 }
 
@@ -127,4 +132,29 @@ fn the_key_blob_message_is_an_error_of_its_own() {
     let error: Box<dyn std::error::Error> = Box::new(KeyBlobRequired { exe: PathBuf::from("GTA5_Enhanced.exe") });
     assert!(error.to_string().contains("a CodeWalker key blob (magic.dat) is required"));
     assert!(setup::CODEWALKER_MAGIC_PAGE.starts_with("https://github.com/"));
+}
+
+#[test]
+fn asi_status_reads_the_edition_from_the_programs() {
+    use openrage_app::mods::asi;
+    let s = Scratch::new("asi-edition");
+    s.write("GTA5.exe", b"MZ");
+    assert!(!asi::status(s.path()).unwrap().enhanced);
+    // Enhanced next to Legacy is Enhanced; a BattleEye launcher is not a program of its own.
+    s.write("GTA5_Enhanced.exe", b"MZ");
+    s.write("GTA5_Enhanced_BE.exe", b"MZ");
+    let status = asi::status(s.path()).unwrap();
+    assert!(status.enhanced && status.battleye);
+    let other = Scratch::new("asi-other");
+    other.write("GTAIV.exe", b"MZ");
+    assert!(asi::status(other.path()).unwrap_err().to_string().contains("not a GTA V folder"));
+}
+
+#[test]
+fn a_stray_gta6_program_is_not_the_game_that_is_open() {
+    let four = with(&["GTAIV.exe", "game_scarlett_master.exe"]);
+    assert_eq!(detect::game_of(four.path(), &["gta6"]), None, "GTA IV is open, not GTA VI");
+    assert_eq!(detect::game_of(four.path(), &["gta6", "gta4"]), Some(rage_core::game::Game::Gta4));
+    let alone = with(&["game_scarlett_master.exe"]);
+    assert_eq!(detect::game_of(alone.path(), &["gta6"]), Some(rage_core::game::Game::Gta6));
 }

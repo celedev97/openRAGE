@@ -5,7 +5,8 @@
 //! Importing fits the files onto the original (the template), like
 //! replacing a model with an OBJ: the model keeps its shaders, skeleton,
 //! physics and parts, and gets the meshes and detail levels of the files
-//! (written by [`ydr_write`]) and their embedded textures. Texture
+//! (written by [`ydr_write`]) and their embedded textures. A drawable
+//! dictionary gets those of every drawable the files have. Texture
 //! dictionaries get the textures of the `.otd`. What the writer cannot
 //! change (shader parameters, the skeleton) is reported as a note when the
 //! files differ from the game file there.
@@ -17,8 +18,18 @@ use rage_formats::drawable::{Bone, Skeleton};
 use rage_formats::math;
 use rage_formats::openformats::{self as of, ExportedFile, OfDrawable, OfGeometry, Source, component};
 use rage_formats::texture::Texture;
-use rage_formats::ydr_write::{self, NewMesh};
+use rage_formats::ydr_write::{self, MeshModel, NewMesh, Place};
 use rage_resource::{Resource, ResourceError};
+
+mod dictionary;
+mod meshes;
+
+use dictionary::import_dictionary;
+#[cfg(test)]
+use meshes::skinned_bone_count;
+#[cfg(test)]
+use meshes::{MeshCtx, geometry_mesh, lod_meshes, same_geometry, same_meshes, skin_mesh, vertex_blend};
+use meshes::{PlaceMeshes, place_meshes, same_levels, write_places};
 
 /// The kinds of game files with an openFormats counterpart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +65,6 @@ impl Kind {
             Self::Dictionary => "odd",
             Self::Textures => "otd",
         }
-    }
-
-    /// Whether openFormats files can be imported onto files of this kind.
-    pub fn can_import(self) -> bool {
-        self != Self::Dictionary
     }
 }
 
@@ -155,7 +161,7 @@ pub fn import_with(
             import_drawable(template, t.drawable, &f.drawable, options, notes)
         }
         Kind::Textures => import_textures(template, flags, &of::parse_otd(src, main)?),
-        Kind::Dictionary => bail!("drawable dictionaries (.ydd) cannot be imported yet, only exported"),
+        Kind::Dictionary => import_dictionary(template, &of::parse_odd(src, main)?, options),
     }
 }
 
@@ -228,28 +234,6 @@ fn close(a: f32, b: f32) -> bool {
     a == b || (a - b).abs() <= 1e-5 + 1e-5 * a.abs().max(b.abs()) || (a.is_nan() && b.is_nan())
 }
 
-fn same_geometry(a: &OfGeometry, b: &OfGeometry) -> bool {
-    a.shader == b.shader
-        && a.decl == b.decl
-        && a.indices == b.indices
-        && a.attributes.len() == b.attributes.len()
-        && a.attributes.iter().zip(&b.attributes).all(|((ka, va), (kb, vb))| {
-            ka == kb && va.len() == vb.len() && va.iter().flatten().zip(vb.iter().flatten()).all(|(x, y)| close(*x, *y))
-        })
-}
-
-/// Whether the files' detail levels are the game file's.
-fn same_meshes(a: &OfDrawable, b: &OfDrawable) -> bool {
-    a.lods.iter().zip(&b.lods).all(|(la, lb)| {
-        la.models.len() == lb.models.len()
-            && la.models.iter().zip(&lb.models).all(|(ma, mb)| {
-                ma.bone == mb.bone
-                    && ma.geometries.len() == mb.geometries.len()
-                    && ma.geometries.iter().zip(&mb.geometries).all(|(x, y)| same_geometry(x, y))
-            })
-    })
-}
-
 /// The game file's shader `s` (the files' shader `i`): the same index when the names agree.
 fn shader_index(tpl: &OfDrawable, i: usize, s: &of::OfShader) -> Result<usize> {
     match tpl.shaders.get(i) {
@@ -293,7 +277,11 @@ fn map_shaders(tpl: &OfDrawable, d: &OfDrawable, notes: &mut Vec<String>) -> Res
 
 /// A bone of the files' skeleton → the game file's (by tag, else name).
 fn map_bone(file_skel: Option<&of::OfSkeleton>, tpl_skel: Option<&of::OfSkeleton>, i: usize) -> Option<usize> {
-    let (Some(fs), Some(ts)) = (file_skel, tpl_skel) else { return Some(i) };
+    let (Some(fs), Some(ts)) = (file_skel, tpl_skel) else {
+        // Without the files' skeleton the numbers are the game file's; without
+        // the game file's (clothing uses the ped's) they cannot be checked.
+        return tpl_skel.map_or(Some(i), |ts| (i < ts.bones.len()).then_some(i));
+    };
     let b = fs.bones.get(i)?;
     ts.bones
         .iter()
@@ -331,22 +319,49 @@ fn note_skeleton_kept(file_skel: Option<&of::OfSkeleton>, tpl_skel: Option<&of::
     }
 }
 
-/// The embedded textures `changed` put into the rebuilt file (else the template).
-fn replace_textures(
+/// What importing changes about one drawable of the game file.
+struct DrawableChange {
+    place: Place,
+    /// Its meshes, when they differ from the game file's.
+    meshes: Option<PlaceMeshes>,
+    /// Embedded textures that are new or differ.
+    textures: Vec<Texture>,
+}
+
+/// What importing `d` onto the drawable `tpl` at `place` changes.
+fn drawable_change(
     template: &Resource,
-    file: Option<&[u8]>,
-    changed: &[Texture],
+    place: Place,
+    tpl: &OfDrawable,
+    d: &OfDrawable,
+    options: ImportOptions,
     notes: &mut Vec<String>,
-) -> Result<Vec<u8>> {
-    let base = match file {
-        Some(f) => Resource::from_rsc7(f)?,
-        None => template.clone(),
-    };
-    notes.push(format!(
-        "embedded textures replaced: {}",
-        changed.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")
-    ));
-    Ok(ydr_write::replace_embedded_textures(&base, changed)?)
+) -> Result<DrawableChange> {
+    let shader_map = map_shaders(tpl, d, notes)?;
+    let (file_skel, tpl_skel) = (d.skeleton.as_ref(), tpl.skeleton.as_ref());
+    note_skeleton_kept(file_skel, tpl_skel, notes);
+    let bone_map = |i: usize| map_bone(file_skel, tpl_skel, i);
+    let meshes = (options.always_rebuild_meshes || !same_levels(d, tpl))
+        .then(|| place_meshes(template, place, tpl, d, &shader_map, &bone_map, notes))
+        .transpose()?;
+    Ok(DrawableChange { place, meshes, textures: changed_textures(tpl, d, notes) })
+}
+
+/// The game file with the changes written, `None` when there are none.
+fn write_changes(template: &Resource, changes: &[DrawableChange], notes: &mut Vec<String>) -> Result<Option<Vec<u8>>> {
+    let mut file = None;
+    if changes.iter().any(|c| c.meshes.is_some()) {
+        file = Some(write_places(template, changes, notes)?);
+    }
+    let textures: Vec<(Place, &[Texture])> =
+        changes.iter().filter(|c| !c.textures.is_empty()).map(|c| (c.place, c.textures.as_slice())).collect();
+    if !textures.is_empty() {
+        let names: Vec<&str> = textures.iter().flat_map(|(_, t)| t.iter().map(|t| t.name.as_str())).collect();
+        notes.push(format!("embedded textures replaced: {}", names.join(", ")));
+        let rebuilt = file.as_deref().map(Resource::from_rsc7).transpose()?;
+        file = Some(ydr_write::replace_embedded_textures_at(rebuilt.as_ref().unwrap_or(template), &textures)?);
+    }
+    Ok(file)
 }
 
 fn import_drawable(
@@ -356,167 +371,15 @@ fn import_drawable(
     options: ImportOptions,
     mut notes: Vec<String>,
 ) -> Result<Imported> {
-    let shader_map = map_shaders(&tpl, d, &mut notes)?;
-    let file_skel = d.skeleton.as_ref();
-    let tpl_skel = tpl.skeleton.as_ref();
-    note_skeleton_kept(file_skel, tpl_skel, &mut notes);
-    let bone_map = |i: usize| map_bone(file_skel, tpl_skel, i);
-
-    let mut file = None;
-    if options.always_rebuild_meshes || !same_meshes(d, &tpl) {
-        file = Some(write_meshes(template, &tpl, d, &shader_map, &bone_map, &mut notes)?);
-    } else {
+    let change = drawable_change(template, Place::Main, &tpl, d, options, &mut notes)?;
+    if change.meshes.is_none() {
         notes.push("the meshes are the game file's; they stay as they are".into());
     }
-
-    let changed = changed_textures(&tpl, d, &mut notes);
-    if !changed.is_empty() {
-        file = Some(replace_textures(template, file.as_deref(), &changed, &mut notes)?);
-    }
+    let file = write_changes(template, &[change], &mut notes)?;
     if file.is_none() {
         notes.push("nothing differs from the game file".into());
     }
     Ok(Imported { file, notes })
-}
-
-/// What converting the files' geometries into meshes of the template needs.
-struct MeshCtx<'a> {
-    skinned_template: bool,
-    world: &'a [math::Mat4],
-    shader_map: &'a [u16],
-    bone_map: &'a dyn Fn(usize) -> Option<usize>,
-}
-
-/// The files' detail levels written onto the template.
-fn write_meshes(
-    template: &Resource,
-    tpl: &OfDrawable,
-    d: &OfDrawable,
-    shader_map: &[u16],
-    bone_map: &dyn Fn(usize) -> Option<usize>,
-    notes: &mut Vec<String>,
-) -> Result<Vec<u8>> {
-    let skinned_template = ydr_write::skinned_bones(template)?.is_some();
-    let world = tpl.skeleton.as_ref().map(|s| skeleton(s).world_transforms()).unwrap_or_default();
-    let ctx = MeshCtx { skinned_template, world: &world, shader_map, bone_map };
-    let mut levels: Vec<Vec<NewMesh>> = Vec::new();
-    for (k, lod) in d.lods.iter().enumerate() {
-        if lod.models.is_empty() {
-            continue;
-        }
-        levels.push(lod_meshes(&ctx, tpl, k, lod)?);
-    }
-    if levels.is_empty() {
-        bail!("the files have no meshes");
-    }
-    if levels.len() < d.lods.iter().rposition(|l| !l.models.is_empty()).map_or(0, |i| i + 1) {
-        notes.push("empty detail levels in between were left out".into());
-    }
-    let refs: Vec<&[NewMesh]> = levels.iter().map(Vec::as_slice).collect();
-    let file = ydr_write::replace_lods(template, &refs, None, None)?;
-    let vertices: usize = levels.iter().flatten().map(|m| m.positions.len()).sum();
-    notes.push(format!("meshes written: {} detail level(s), {vertices} vertices", levels.len()));
-    Ok(file)
-}
-
-/// The meshes of one detail level of the files.
-fn lod_meshes(ctx: &MeshCtx, tpl: &OfDrawable, k: usize, lod: &of::OfLod) -> Result<Vec<NewMesh>> {
-    // The bone the game file's model of this level is attached to: the
-    // written model is a copy of it.
-    let target = tpl.lods.get(k).and_then(|l| l.models.first()).or_else(|| tpl.lods[0].models.first());
-    let target_bone = target.map_or(0, |m| m.bone as usize);
-    let mut meshes = Vec::new();
-    for m in &lod.models {
-        let bone = (ctx.bone_map)(m.bone as usize)
-            .with_context(|| format!("model on bone {}, which the game file's skeleton does not have", m.bone))?;
-        let to_target = (!ctx.skinned_template && bone != target_bone)
-            .then(|| bone_to_target(ctx.world, bone, target_bone))
-            .flatten();
-        for g in &m.geometries {
-            let mesh = geometry_mesh(ctx, g, bone, to_target.as_ref())?;
-            meshes.extend(crate::obj::split(mesh));
-        }
-    }
-    Ok(meshes)
-}
-
-/// Fixed models: from their bone's space to the target bone's. A model on
-/// bone 0 is in model space (as the game's models are read).
-fn bone_to_target(world: &[math::Mat4], bone: usize, target_bone: usize) -> Option<math::Mat4> {
-    let space = |b: usize| if b == 0 { Some(&math::IDENTITY) } else { world.get(b) };
-    let (a, b) = (space(bone)?, space(target_bone)?);
-    Some(math::mul(&math::inverse_affine(b), a))
-}
-
-/// A geometry of the files as a mesh of the template, on `bone`.
-fn geometry_mesh(ctx: &MeshCtx, g: &OfGeometry, bone: usize, to_target: Option<&math::Mat4>) -> Result<NewMesh> {
-    let shader = *ctx
-        .shader_map
-        .get(g.shader as usize)
-        .with_context(|| format!("a geometry uses shader {}, which the files do not have", g.shader))?;
-    let xyz = |c: usize| -> Vec<[f32; 3]> {
-        g.attribute(c).map(|v| v.iter().map(|p| [p[0], p[1], p[2]]).collect()).unwrap_or_default()
-    };
-    let mut mesh = NewMesh {
-        shader,
-        positions: xyz(component::POSITION),
-        normals: xyz(component::NORMAL),
-        uvs: g.attribute(component::TEXCOORD0).map(|v| v.iter().map(|t| [t[0], t[1]]).collect()).unwrap_or_default(),
-        colors: g
-            .attribute(component::COLOUR0)
-            .map(|v| v.iter().map(|c| c.map(|x| x / 255.0)).collect())
-            .unwrap_or_default(),
-        indices: g.indices.clone(),
-        bones: Vec::new(),
-        blend: Vec::new(),
-    };
-    if let Some(t) = to_target {
-        mesh.positions.iter_mut().for_each(|p| *p = math::transform_point(t, *p));
-        mesh.normals.iter_mut().for_each(|n| *n = math::transform_dir(t, *n));
-    }
-    if ctx.skinned_template {
-        skin_mesh(ctx.bone_map, g, bone, &mut mesh)?;
-    }
-    Ok(mesh)
-}
-
-/// Gives a mesh for a skinned template its bones and blend weights.
-fn skin_mesh(bone_map: &dyn Fn(usize) -> Option<usize>, g: &OfGeometry, bone: usize, mesh: &mut NewMesh) -> Result<()> {
-    let blend_attributes = (g.attribute(component::BLEND_INDICES), g.attribute(component::BLEND_WEIGHTS));
-    mesh.bones = match blend_attributes {
-        (Some(idx), Some(w)) => idx
-            .iter()
-            .zip(w)
-            .map(|(i, w)| {
-                let k = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])).unwrap_or(0);
-                bone_map(i[k] as usize).map(|b| b as u16).with_context(|| {
-                    format!("a vertex moves with bone {}, which the game file's skeleton does not have", i[k])
-                })
-            })
-            .collect::<Result<_>>()?,
-        _ => vec![bone as u16; mesh.positions.len()],
-    };
-    // All four bones with their weights (peds, clothing).
-    if let (Some(idx), Some(w)) = blend_attributes {
-        mesh.blend = idx.iter().zip(w).map(|(i, w)| vertex_blend(bone_map, i, w)).collect();
-    }
-    Ok(())
-}
-
-/// The four bones of a vertex with their weights, normalised.
-fn vertex_blend(bone_map: &dyn Fn(usize) -> Option<usize>, i: &[f32; 4], w: &[f32; 4]) -> ydr_write::Blend {
-    let mut b = ydr_write::Blend::default();
-    for k in 0..4 {
-        if w[k] > 0.0 {
-            b.bones[k] = bone_map(i[k] as usize).unwrap_or(0) as u16;
-            b.weights[k] = w[k];
-        }
-    }
-    let sum: f32 = b.weights.iter().sum();
-    if sum > 0.0 {
-        b.weights.iter_mut().for_each(|x| *x /= sum);
-    }
-    b
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ import { ScrollView, ListView, Palette } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
 import { PartRow } from "../types.slint";
 import { AccentButton, Arrow, Button, Card, CheckBox, ChoiceCard, CopyText, Dialog, IconButton, ModelControls, Notice, Pill, PillTabs, Slider, Spinner, ToggleRow, WindowFooter } from "../widgets.slint";
+import { TourOverlay, TourStep } from "../components/tour.slint";
 
 // A part of a map that is loaded only when switched on.
 export struct ViewExtra {
@@ -209,6 +210,12 @@ export component SceneWindow inherits Window {
     callback rotate(length, length);
     callback zoom(float);
     callback resized();
+    // The guided tour of a map (`map` while it runs, "" otherwise) and its step; it was read to its end or
+    // skipped; no tour is to start on its own any more.
+    in-out property <string> tour;
+    in-out property <int> tour-index;
+    callback tour-done(string);
+    callback tour-all-off();
 
     changed theme-mode => { root.apply-theme(); }
     changed area-width => { root.resized(); }
@@ -216,6 +223,46 @@ export component SceneWindow inherits Window {
     init => {
         root.apply-theme();
         scope.focus();
+    }
+
+    // Shows the tour of the map from its first step, with the side panel on its View tab.
+    public function start-tour() {
+        root.export-open = false;
+        root.show-panel = true;
+        root.panel-tab = 0;
+        root.tour-index = 0;
+        root.tour = "map";
+        root.tour-scroll();
+    }
+
+    changed tour-index => { root.tour-scroll(); }
+
+    // What "Load as well" offers, as the tour tells it: places away from the map (first), the interiors (last).
+    property <bool> more-places: root.view-extras.length > 0 && !root.view-extras[0].grouped;
+    property <bool> more-groups: root.view-extras.length > 0 && root.view-extras[root.view-extras.length - 1].grouped;
+
+    // Scrolls the side panel to the section the tour points at.
+    function tour-scroll() {
+        if root.tour != "map" {
+            return;
+        }
+        view-scroll.content-y = -max(0px, min(view-scroll.content-height - view-scroll.visible-height,
+            root.tour-index == 3 ? water-section.y + water-section.height : root.tour-index == 4 ? camera-section.y - Theme.space-m : 0px));
+    }
+
+    // A step of the tour moved to the part from `top` to `bottom` of the side panel's View tab, as far as it
+    // is scrolled into view.
+    pure function in-panel(step: TourStep, top: length, bottom: length) -> TourStep {
+        {
+            icon: step.icon,
+            title: step.title,
+            body: step.body,
+            points: step.points,
+            x: view-scroll.absolute-position.x + Theme.space-m,
+            y: max(top, view-scroll.absolute-position.y),
+            width: view-scroll.width - 2 * Theme.space-m,
+            height: min(bottom, view-scroll.absolute-position.y + view-scroll.visible-height) - max(top, view-scroll.absolute-position.y),
+        }
     }
 
     function set-hour(hour: float) {
@@ -316,20 +363,33 @@ export component SceneWindow inherits Window {
                     y: (parent.height - self.height) / 2;
                     background: Theme.border;
                 }
-                Button {
-                    text: @tr("Export…");
-                    icon: @image-url("../icons/export.svg");
-                    enabled: !root.loading;
-                    clicked => { root.export-open = true; }
-                }
-                if root.can-fly || root.objects.length > 0: Button {
-                    text: @tr("View");
-                    icon: @image-url("../icons/panel-right.svg");
-                    checkable: true;
-                    checked: root.show-panel;
-                    clicked => {
-                        root.show-panel = self.checked;
-                        scope.focus();
+                // Export, the panel and the tour (pointed at by the tour).
+                tour-tools := HorizontalLayout {
+                    horizontal-stretch: 0;
+                    spacing: Theme.space-s;
+                    Button {
+                        text: @tr("Export…");
+                        icon: @image-url("../icons/export.svg");
+                        enabled: !root.loading;
+                        clicked => { root.export-open = true; }
+                    }
+                    if root.can-fly || root.objects.length > 0: Button {
+                        text: @tr("View");
+                        icon: @image-url("../icons/panel-right.svg");
+                        checkable: true;
+                        checked: root.show-panel;
+                        clicked => {
+                            root.show-panel = self.checked;
+                            scope.focus();
+                        }
+                    }
+                    if root.can-fly: VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon: @image-url("../icons/help.svg");
+                            label: @tr("Tour of this view");
+                            clicked => { root.start-tour(); }
+                        }
                     }
                 }
             }
@@ -397,8 +457,9 @@ export component SceneWindow inherits Window {
                         font-size: Theme.font-title;
                     }
                 }
-                // The map view is not finished: said where it is seen.
-                if root.can-fly: HudCard {
+                // The map view is not finished: said where it is seen. Not `if`, so that the tour can point at it.
+                tour-beta := HudCard {
+                    visible: root.can-fly;
                     x: Theme.space-m;
                     y: Theme.space-m;
                     width: min(beta.preferred-width + 8px + Theme.space-s + 2 * Theme.space-m, parent.width - 2 * Theme.space-m);
@@ -474,8 +535,11 @@ export component SceneWindow inherits Window {
                 width: 1px;
                 background: Theme.border;
             }
-            if root.panel-shown: Rectangle {
-                width: 336px;
+            // Not `if`, so that the tour can point at its sections: no width while hidden.
+            panel := Rectangle {
+                visible: root.panel-shown;
+                width: root.panel-shown ? 336px : 0px;
+                clip: true;
                 background: Theme.surface;
                 VerticalLayout {
                     padding-top: root.objects.length > 0 ? Theme.space-m : 0px;
@@ -490,269 +554,275 @@ export component SceneWindow inherits Window {
                             chosen(i) => { scope.focus(); }
                         }
                     }
-                    if root.shown-tab == 0: view-scroll := ScrollView {
+                    Rectangle {
                         vertical-stretch: 1;
-                        content-width: self.visible-width;
-                        VerticalLayout {
-                            // As wide as the panel: long texts wrap or are cut instead of scrolling sideways.
-                            width: view-scroll.visible-width;
-                            padding: Theme.space-m;
-                            spacing: Theme.space-m;
-                            alignment: start;
-                            Section {
-                                title: @tr("Shading");
-                                VerticalLayout {
-                                    spacing: Theme.space-s;
-                                    for row in [
-                                        [{ label: @tr("Standard"), mode: 0 }, { label: @tr("Realistic"), mode: 1 }],
-                                        [{ label: @tr("Unlit"), mode: 2 }, { label: @tr("Clay"), mode: 3 }],
-                                        [{ label: @tr("Normals"), mode: 4 }, { label: @tr("UV"), mode: 5 }],
-                                    ]: HorizontalLayout {
+                        view-scroll := ScrollView {
+                            visible: root.shown-tab == 0;
+                            width: parent.width;
+                            height: parent.height;
+                            content-width: self.visible-width;
+                            VerticalLayout {
+                                // As wide as the panel: long texts wrap or are cut instead of scrolling sideways.
+                                width: view-scroll.visible-width;
+                                padding: Theme.space-m;
+                                spacing: Theme.space-m;
+                                alignment: start;
+                                shading-section := Section {
+                                    title: @tr("Shading");
+                                    VerticalLayout {
                                         spacing: Theme.space-s;
-                                        for m in row: ChoiceButton {
-                                            text: m.label;
-                                            on: root.view-shading == m.mode;
-                                            clicked => {
-                                                root.view-shading = m.mode;
-                                                root.view-changed();
-                                                scope.focus();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Section {
-                                title: @tr("Time of day");
-                                // Two rows, so that long names (other languages) fit.
-                                VerticalLayout {
-                                    spacing: Theme.space-s;
-                                    for row in [
-                                        [{ label: @tr("Dawn"), hour: 6.4 }, { label: @tr("Noon"), hour: 12.5 }],
-                                        [{ label: @tr("Dusk"), hour: 17.6 }, { label: @tr("Night"), hour: 23 }],
-                                    ]: HorizontalLayout {
-                                        spacing: Theme.space-s;
-                                        for p in row: ChoiceButton {
-                                            text: p.label;
-                                            on: abs(root.view-hour - p.hour) < 0.05;
-                                            clicked => {
-                                                root.set-hour(p.hour);
-                                                scope.focus();
-                                            }
-                                        }
-                                    }
-                                }
-                                SliderRow {
-                                    label: @tr("Hour");
-                                    text: Math.floor(root.view-hour) + ":" + (Math.mod(Math.floor(root.view-hour * 60), 60) < 10 ? "0" : "") + Math.mod(Math.floor(root.view-hour * 60), 60);
-                                    minimum: 0;
-                                    maximum: 23.98;
-                                    value <=> root.view-hour;
-                                    changed-by-user => { root.view-changed(); }
-                                }
-                                SliderRow {
-                                    label: @tr("Brightness");
-                                    text: Math.round(root.view-brightness * 100) + " %";
-                                    minimum: 0.4;
-                                    maximum: 2;
-                                    value <=> root.view-brightness;
-                                    changed-by-user => { root.view-changed(); }
-                                }
-                                SliderRow {
-                                    label: @tr("Haze (when flying)");
-                                    text: Math.round(root.view-haze * 100) + " %";
-                                    minimum: 0;
-                                    maximum: 1;
-                                    value <=> root.view-haze;
-                                    changed-by-user => { root.view-changed(); }
-                                }
-                            }
-                            Section {
-                                title: @tr("Water");
-                                CheckBox {
-                                    text: @tr("Sea");
-                                    checked <=> root.view-sea;
-                                    toggled => {
-                                        root.view-changed();
-                                        scope.focus();
-                                    }
-                                }
-                                CheckBox {
-                                    text: @tr("Moving water");
-                                    checked <=> root.view-water;
-                                    toggled => {
-                                        root.view-changed();
-                                        scope.focus();
-                                    }
-                                }
-                            }
-                            if root.view-has-more || root.view-extras.length > 0: Section {
-                                title: @tr("Load as well");
-                                VerticalLayout {
-                                    for extra[i] in root.view-extras: VerticalLayout {
-                                        // A group starts with its name: its box switches all of its rows,
-                                        // the arrow folds them away.
-                                        if extra.head != "": HorizontalLayout {
-                                            padding-top: i > 0 ? Theme.space-s : 0px;
-                                            padding-bottom: Theme.space-s;
+                                        for row in [
+                                            [{ label: @tr("Standard"), mode: 0 }, { label: @tr("Realistic"), mode: 1 }],
+                                            [{ label: @tr("Unlit"), mode: 2 }, { label: @tr("Clay"), mode: 3 }],
+                                            [{ label: @tr("Normals"), mode: 4 }, { label: @tr("UV"), mode: 5 }],
+                                        ]: HorizontalLayout {
                                             spacing: Theme.space-s;
-                                            CheckBox {
-                                                text: extra.head;
-                                                checked: extra.all;
-                                                toggled => {
-                                                    root.view-group-toggled(i, self.checked);
-                                                    scope.focus();
-                                                }
-                                            }
-                                            Rectangle {
-                                                width: 20px;
-                                                border-radius: Theme.radius-s;
-                                                background: fold-ta.has-hover ? Theme.hover : transparent;
-                                                accessible-role: button;
-                                                accessible-label: extra.head;
-                                                accessible-expandable: true;
-                                                accessible-expanded: root.groups-open;
-                                                accessible-action-default => { root.groups-open = !root.groups-open; }
-                                                Arrow {
-                                                    direction: root.groups-open ? 1 : 0;
-                                                    colour: Theme.text-muted;
-                                                }
-                                                fold-ta := TouchArea {
-                                                    clicked => { root.groups-open = !root.groups-open; }
-                                                }
-                                            }
-                                        }
-                                        if !extra.grouped || root.groups-open: HorizontalLayout {
-                                            padding-left: extra.grouped ? 18px + Theme.space-s : 0px;
-                                            padding-bottom: Theme.space-s;
-                                            CheckBox {
-                                                text: extra.name;
-                                                checked: extra.on;
-                                                toggled => {
-                                                    root.view-extra-toggled(i, self.checked);
+                                            for m in row: ChoiceButton {
+                                                text: m.label;
+                                                on: root.view-shading == m.mode;
+                                                clicked => {
+                                                    root.view-shading = m.mode;
+                                                    root.view-changed();
                                                     scope.focus();
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                            Section {
-                                title: @tr("Camera");
-                                SliderRow {
-                                    label: @tr("Field of view (when flying)");
-                                    text: Math.round(root.view-fov) + "°";
-                                    minimum: 30;
-                                    maximum: 110;
-                                    value <=> root.view-fov;
-                                    changed-by-user => { root.view-changed(); }
+                                time-section := Section {
+                                    title: @tr("Time of day");
+                                    // Two rows, so that long names (other languages) fit.
+                                    VerticalLayout {
+                                        spacing: Theme.space-s;
+                                        for row in [
+                                            [{ label: @tr("Dawn"), hour: 6.4 }, { label: @tr("Noon"), hour: 12.5 }],
+                                            [{ label: @tr("Dusk"), hour: 17.6 }, { label: @tr("Night"), hour: 23 }],
+                                        ]: HorizontalLayout {
+                                            spacing: Theme.space-s;
+                                            for p in row: ChoiceButton {
+                                                text: p.label;
+                                                on: abs(root.view-hour - p.hour) < 0.05;
+                                                clicked => {
+                                                    root.set-hour(p.hour);
+                                                    scope.focus();
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SliderRow {
+                                        label: @tr("Hour");
+                                        text: Math.floor(root.view-hour) + ":" + (Math.mod(Math.floor(root.view-hour * 60), 60) < 10 ? "0" : "") + Math.mod(Math.floor(root.view-hour * 60), 60);
+                                        minimum: 0;
+                                        maximum: 23.98;
+                                        value <=> root.view-hour;
+                                        changed-by-user => { root.view-changed(); }
+                                    }
+                                    SliderRow {
+                                        label: @tr("Brightness");
+                                        text: Math.round(root.view-brightness * 100) + " %";
+                                        minimum: 0.4;
+                                        maximum: 2;
+                                        value <=> root.view-brightness;
+                                        changed-by-user => { root.view-changed(); }
+                                    }
+                                    SliderRow {
+                                        label: @tr("Haze (when flying)");
+                                        text: Math.round(root.view-haze * 100) + " %";
+                                        minimum: 0;
+                                        maximum: 1;
+                                        value <=> root.view-haze;
+                                        changed-by-user => { root.view-changed(); }
+                                    }
                                 }
-                                SliderRow {
-                                    label: @tr("Detail distance");
-                                    text: Math.round(root.view-range * 100) + " %";
-                                    minimum: 0.3;
-                                    maximum: 2.5;
-                                    value <=> root.view-range;
-                                    changed-by-user => { root.view-changed(); }
-                                }
-                            }
-                            Section {
-                                title: @tr("Levels of detail");
-                                VerticalLayout {
-                                    spacing: 1px;
-                                    for l[i] in [@tr("By distance"), @tr("Close detail only"), @tr("Low detail only")]: ToggleRow {
-                                        text: l;
-                                        on: root.view-levels == i;
-                                        clicked => {
-                                            root.view-levels = i;
-                                            root.view-levels-changed(i);
+                                water-section := Section {
+                                    title: @tr("Water");
+                                    CheckBox {
+                                        text: @tr("Sea");
+                                        checked <=> root.view-sea;
+                                        toggled => {
+                                            root.view-changed();
+                                            scope.focus();
+                                        }
+                                    }
+                                    CheckBox {
+                                        text: @tr("Moving water");
+                                        checked <=> root.view-water;
+                                        toggled => {
+                                            root.view-changed();
                                             scope.focus();
                                         }
                                     }
                                 }
-                                if root.view-has-level-colours: CheckBox {
-                                    text: @tr("Colour by level of detail");
-                                    checked <=> root.view-level-colours;
-                                    toggled => {
-                                        root.view-level-colours-changed(self.checked);
+                                if root.view-has-more || root.view-extras.length > 0: Section {
+                                    title: @tr("Load as well");
+                                    VerticalLayout {
+                                        for extra[i] in root.view-extras: VerticalLayout {
+                                            // A group starts with its name: its box switches all of its rows,
+                                            // the arrow folds them away.
+                                            if extra.head != "": HorizontalLayout {
+                                                padding-top: i > 0 ? Theme.space-s : 0px;
+                                                padding-bottom: Theme.space-s;
+                                                spacing: Theme.space-s;
+                                                CheckBox {
+                                                    text: extra.head;
+                                                    checked: extra.all;
+                                                    toggled => {
+                                                        root.view-group-toggled(i, self.checked);
+                                                        scope.focus();
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    width: 20px;
+                                                    border-radius: Theme.radius-s;
+                                                    background: fold-ta.has-hover ? Theme.hover : transparent;
+                                                    accessible-role: button;
+                                                    accessible-label: extra.head;
+                                                    accessible-expandable: true;
+                                                    accessible-expanded: root.groups-open;
+                                                    accessible-action-default => { root.groups-open = !root.groups-open; }
+                                                    Arrow {
+                                                        direction: root.groups-open ? 1 : 0;
+                                                        colour: Theme.text-muted;
+                                                    }
+                                                    fold-ta := TouchArea {
+                                                        clicked => { root.groups-open = !root.groups-open; }
+                                                    }
+                                                }
+                                            }
+                                            if !extra.grouped || root.groups-open: HorizontalLayout {
+                                                padding-left: extra.grouped ? 18px + Theme.space-s : 0px;
+                                                padding-bottom: Theme.space-s;
+                                                CheckBox {
+                                                    text: extra.name;
+                                                    checked: extra.on;
+                                                    toggled => {
+                                                        root.view-extra-toggled(i, self.checked);
+                                                        scope.focus();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                camera-section := Section {
+                                    title: @tr("Camera");
+                                    SliderRow {
+                                        label: @tr("Field of view (when flying)");
+                                        text: Math.round(root.view-fov) + "°";
+                                        minimum: 30;
+                                        maximum: 110;
+                                        value <=> root.view-fov;
+                                        changed-by-user => { root.view-changed(); }
+                                    }
+                                    SliderRow {
+                                        label: @tr("Detail distance");
+                                        text: Math.round(root.view-range * 100) + " %";
+                                        minimum: 0.3;
+                                        maximum: 2.5;
+                                        value <=> root.view-range;
+                                        changed-by-user => { root.view-changed(); }
+                                    }
+                                }
+                                levels-section := Section {
+                                    title: @tr("Levels of detail");
+                                    VerticalLayout {
+                                        spacing: 1px;
+                                        for l[i] in [@tr("By distance"), @tr("Close detail only"), @tr("Low detail only")]: ToggleRow {
+                                            text: l;
+                                            on: root.view-levels == i;
+                                            clicked => {
+                                                root.view-levels = i;
+                                                root.view-levels-changed(i);
+                                                scope.focus();
+                                            }
+                                        }
+                                    }
+                                    if root.view-has-level-colours: CheckBox {
+                                        text: @tr("Colour by level of detail");
+                                        checked <=> root.view-level-colours;
+                                        toggled => {
+                                            root.view-level-colours-changed(self.checked);
+                                            scope.focus();
+                                        }
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Reset");
+                                    icon: @image-url("../icons/reset-view.svg");
+                                    clicked => {
+                                        root.view-hour = 13;
+                                        root.view-brightness = 1;
+                                        root.view-haze = 0.3;
+                                        root.view-fov = 60;
+                                        root.view-range = 2;
+                                        root.view-water = true;
+                                        root.view-shading = 0;
+                                        root.view-levels = 0;
+                                        root.view-levels-changed(0);
+                                        root.view-level-colours = false;
+                                        root.view-level-colours-changed(false);
+                                        root.view-changed();
                                         scope.focus();
                                     }
                                 }
                             }
-                            Button {
-                                text: @tr("Reset");
-                                icon: @image-url("../icons/reset-view.svg");
-                                clicked => {
-                                    root.view-hour = 13;
-                                    root.view-brightness = 1;
-                                    root.view-haze = 0.3;
-                                    root.view-fov = 60;
-                                    root.view-range = 2;
-                                    root.view-water = true;
-                                    root.view-shading = 0;
-                                    root.view-levels = 0;
-                                    root.view-levels-changed(0);
-                                    root.view-level-colours = false;
-                                    root.view-level-colours-changed(false);
-                                    root.view-changed();
-                                    scope.focus();
-                                }
-                            }
                         }
-                    }
-                    if root.shown-tab == 1: VerticalLayout {
-                        vertical-stretch: 1;
-                        padding: Theme.space-m;
-                        spacing: Theme.space-s;
-                        HorizontalLayout {
+                        if root.shown-tab == 1: VerticalLayout {
+                            width: parent.width;
+                            height: parent.height;
+                            padding: Theme.space-m;
                             spacing: Theme.space-s;
-                            Button {
-                                horizontal-stretch: 1;
-                                text: @tr("Show all");
-                                clicked => {
-                                    root.all-objects(true);
-                                    scope.focus();
+                            HorizontalLayout {
+                                spacing: Theme.space-s;
+                                Button {
+                                    horizontal-stretch: 1;
+                                    text: @tr("Show all");
+                                    clicked => {
+                                        root.all-objects(true);
+                                        scope.focus();
+                                    }
+                                }
+                                Button {
+                                    horizontal-stretch: 1;
+                                    text: @tr("Hide all");
+                                    clicked => {
+                                        root.all-objects(false);
+                                        scope.focus();
+                                    }
                                 }
                             }
-                            Button {
-                                horizontal-stretch: 1;
-                                text: @tr("Hide all");
-                                clicked => {
-                                    root.all-objects(false);
-                                    scope.focus();
-                                }
-                            }
-                        }
-                        ListView {
-                            vertical-stretch: 1;
-                            for o[i] in root.objects: Rectangle {
-                                height: max(28px, Theme.row-height);
-                                border-radius: Theme.radius;
-                                background: obj-ta.has-hover ? Theme.hover : transparent;
-                                obj-ta := TouchArea {
-                                    clicked => { root.object-toggled(i, !o.visible); }
-                                }
-                                HorizontalLayout {
-                                    padding-left: Theme.space-s;
-                                    padding-right: Theme.space-s;
-                                    spacing: Theme.space-s;
-                                    CheckBox {
-                                        checked: o.visible;
-                                        toggled => {
-                                            root.object-toggled(i, self.checked);
-                                            scope.focus();
+                            ListView {
+                                vertical-stretch: 1;
+                                for o[i] in root.objects: Rectangle {
+                                    height: max(28px, Theme.row-height);
+                                    border-radius: Theme.radius;
+                                    background: obj-ta.has-hover ? Theme.hover : transparent;
+                                    obj-ta := TouchArea {
+                                        clicked => { root.object-toggled(i, !o.visible); }
+                                    }
+                                    HorizontalLayout {
+                                        padding-left: Theme.space-s;
+                                        padding-right: Theme.space-s;
+                                        spacing: Theme.space-s;
+                                        CheckBox {
+                                            checked: o.visible;
+                                            toggled => {
+                                                root.object-toggled(i, self.checked);
+                                                scope.focus();
+                                            }
                                         }
-                                    }
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: o.name;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                        color: o.visible ? Theme.text : Theme.text-faint;
-                                    }
-                                    if o.count > 1: VerticalLayout {
-                                        alignment: center;
-                                        Pill {
-                                            text: "× " + o.count;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: o.name;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            color: o.visible ? Theme.text : Theme.text-faint;
+                                        }
+                                        if o.count > 1: VerticalLayout {
+                                            alignment: center;
+                                            Pill {
+                                                text: "× " + o.count;
+                                            }
                                         }
                                     }
                                 }
@@ -903,6 +973,137 @@ export component SceneWindow inherits Window {
                     scope.focus();
                 }
             }
+        }
+    }
+
+    // The guided tour of a map (the ? in the toolbar; once on its own for the first map).
+    if root.tour == "map": TourOverlay {
+        index <=> root.tour-index;
+        steps: [
+            {
+                icon: @image-url("../icons/warning.svg"),
+                title: @tr("A map view in beta"),
+                body: @tr("The map view is not finished yet."),
+                points: [
+                    { label: @tr("Missing parts"), text: @tr("some models or areas are not drawn yet") },
+                    { label: @tr("Overlaps"), text: @tr("models can lie in one another") },
+                    { label: @tr("Wrong looks"), text: @tr("some surfaces look different from the game") },
+                ],
+                x: tour-beta.absolute-position.x, y: tour-beta.absolute-position.y, width: tour-beta.width, height: tour-beta.height,
+            },
+            {
+                icon: @image-url("../icons/map.svg"),
+                title: @tr("Move around"),
+                body: @tr("Turn around the map, or fly through it."),
+                points: [
+                    { label: @tr("Drag"), text: @tr("turn; scroll to zoom") },
+                    { keys: ["F"], text: @tr("fly, and back to turning") },
+                    { keys: ["W", "A", "S", "D"], text: @tr("move while flying; Q and E down and up") },
+                    { keys: [@tr("Shift")], text: @tr("faster; the wheel sets the speed") },
+                ],
+                x: area.absolute-position.x, y: area.absolute-position.y, width: area.width, height: area.height,
+            },
+            root.in-panel({
+                icon: @image-url("../icons/sun.svg"),
+                title: @tr("Shading, light and water"),
+                body: @tr("How the map looks."),
+                points: [
+                    { label: @tr("Shading"), text: @tr("how surfaces are drawn") },
+                    { label: @tr("Time of day"), text: @tr("the light, brightness and haze while flying") },
+                    { label: @tr("Water"), text: @tr("the sea and moving water") },
+                ],
+            }, shading-section.absolute-position.y, water-section.absolute-position.y + water-section.height),
+            root.view-has-more || root.view-extras.length > 0
+                ? root.in-panel({
+                    icon: @image-url("../icons/plus.svg"),
+                    title: @tr("Load as well"),
+                    body: @tr("Some parts load only when you switch them on, so the map opens faster."),
+                    // Places away from the map come first, the interiors (a group with a heading) last.
+                    points: root.more-places && root.more-groups ? [
+                        { label: @tr("Check box"), text: @tr("load a part, or leave it out again") },
+                        { label: @tr("Places away from the map"), text: @tr("the camera flies there and back") },
+                        { label: @tr("Interiors"), text: @tr("a heading switches its whole group") },
+                        { label: @tr("Arrow"), text: @tr("shows the single rows") },
+                    ] : root.more-groups ? [
+                        { label: @tr("Check box"), text: @tr("load a part, or leave it out again") },
+                        { label: @tr("Interiors"), text: @tr("a heading switches its whole group") },
+                        { label: @tr("Arrow"), text: @tr("shows the single rows") },
+                    ] : root.more-places ? [
+                        { label: @tr("Check box"), text: @tr("load a part, or leave it out again") },
+                        { label: @tr("Places away from the map"), text: @tr("the camera flies there and back") },
+                    ] : [
+                        { label: @tr("Check box"), text: @tr("load a part, or leave it out again") },
+                    ],
+                }, water-section.absolute-position.y + water-section.height + Theme.space-m, camera-section.absolute-position.y - Theme.space-m)
+                : root.objects.length > 0
+                ? {
+                    icon: @image-url("../icons/view-list.svg"),
+                    title: @tr("Objects"),
+                    body: @tr("Every model this map file places, with how often."),
+                    points: [
+                        { label: @tr("Check box"), text: @tr("hide or show a model") },
+                        { label: @tr("Show all, Hide all"), text: @tr("all of them at once") },
+                    ],
+                    x: panel.absolute-position.x + Theme.space-m, y: panel.absolute-position.y + Theme.space-m,
+                    width: panel.width - 2 * Theme.space-m, height: view-scroll.absolute-position.y - panel.absolute-position.y - Theme.space-m,
+                }
+                : {
+                    icon: @image-url("../icons/panel-right.svg"),
+                    title: @tr("The View panel"),
+                    body: @tr("Everything about how the map is shown."),
+                    points: [
+                        { label: @tr("Reset"), text: @tr("back to how the map was shown at first") },
+                        { label: @tr("View"), text: @tr("hide the panel for a larger picture") },
+                    ],
+                    x: panel.absolute-position.x, y: panel.absolute-position.y, width: panel.width, height: panel.height,
+                },
+            // Detail distance and levels of detail act on what a whole map loads around the camera; a map file
+            // is loaded whole, so only the field of view is told there.
+            root.objects.length > 0 ? root.in-panel({
+                icon: @image-url("../icons/map.svg"),
+                title: @tr("Field of view"),
+                body: @tr("How wide the camera looks while you fly."),
+                points: [
+                    { label: @tr("Field of view"), text: @tr("wider or narrower while flying") },
+                    { keys: ["F"], text: @tr("fly, and back to turning") },
+                ],
+            }, camera-section.absolute-position.y, camera-section.absolute-position.y + camera-section.height)
+            : root.in-panel({
+                icon: @image-url("../icons/terrain.svg"),
+                title: @tr("Detail distance and levels of detail"),
+                body: @tr("How much detail is drawn; less is faster."),
+                points: root.view-has-level-colours ? [
+                    { label: @tr("Detail distance"), text: @tr("how far away detailed models are drawn") },
+                    { label: @tr("By distance"), text: @tr("as in the game") },
+                    { label: @tr("Close detail, Low detail"), text: @tr("only one level of detail") },
+                    { label: @tr("Colour by level of detail"), text: @tr("tint each model by its level") },
+                ] : [
+                    { label: @tr("Detail distance"), text: @tr("how far away detailed models are drawn") },
+                    { label: @tr("By distance"), text: @tr("as in the game") },
+                    { label: @tr("Close detail, Low detail"), text: @tr("only one level of detail") },
+                ],
+            }, camera-section.absolute-position.y, levels-section.absolute-position.y + levels-section.height),
+            {
+                icon: @image-url("../icons/export.svg"),
+                title: @tr("Export, and this tour again"),
+                body: @tr("Take the map with you, or read this tour once more."),
+                points: [
+                    { label: @tr("Export"), text: @tr("glTF (.glb) for Blender, or a PNG of the view") },
+                    { label: @tr("View"), text: @tr("show or hide the panel") },
+                    { label: "?", text: @tr("this tour again") },
+                ],
+                x: tour-tools.absolute-position.x, y: tour-tools.absolute-position.y, width: tour-tools.width, height: tour-tools.height,
+            },
+        ];
+        done => {
+            root.tour = "";
+            root.tour-done("map");
+            scope.focus();
+        }
+        all-off => {
+            root.tour = "";
+            root.tour-all-off();
+            scope.focus();
         }
     }
 }

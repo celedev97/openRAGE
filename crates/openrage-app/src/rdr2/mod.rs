@@ -10,7 +10,10 @@
 
 pub mod collect;
 pub mod install;
+pub mod metadata;
 pub mod metaped;
+mod same_xml;
+pub mod textures;
 pub mod tint;
 
 use std::collections::HashMap;
@@ -261,9 +264,62 @@ pub fn register_names(index: &rage_rpf::rpf8_names::NameIndex) {
     rage_formats::names::register(names);
 }
 
+/// The words to know in metadata from a plain list of names (one per line; a
+/// `name=note` line gives `name`, `//` lines are comments). A path gives its
+/// file name with and without extension, not the path itself.
+pub fn words_in(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut add = |w: &str| {
+        let ok = (3..=128).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_graphic()) && !w.starts_with("//");
+        if ok && seen.insert(w.to_owned()) {
+            out.push(w.to_owned());
+        }
+    };
+    for line in text.lines() {
+        let word = line.split('=').next().unwrap_or("").trim();
+        let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+        if base.len() == word.len() {
+            add(word);
+        }
+        add(base);
+        if let Some((stem, _)) = base.rsplit_once('.') {
+            add(stem);
+        }
+    }
+    out
+}
+
+/// Saves the words of a name list next to the archive names; adds to those
+/// already there. Returns how many words are stored now.
+pub fn save_words(game_dir: &Path, text: &str) -> anyhow::Result<usize> {
+    use anyhow::Context;
+    let path = crate::paths::rdr2_words(game_dir).context("no cache folder")?;
+    let mut all = load_words(game_dir);
+    let known: std::collections::HashSet<String> = all.iter().cloned().collect();
+    all.extend(words_in(text).into_iter().filter(|w| !known.contains(w)));
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("txt.tmp");
+    std::fs::write(&tmp, all.join("\n")).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(all.len())
+}
+
+/// The words saved by [`save_words`].
+pub fn load_words(game_dir: &Path) -> Vec<String> {
+    crate::paths::rdr2_words(game_dir)
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| t.lines().map(str::to_owned).filter(|l| !l.is_empty()).collect())
+        .unwrap_or_default()
+}
+
 /// The RDR2 game folder a file or folder lies in.
 pub fn game_folder(path: &Path) -> Option<PathBuf> {
-    path.ancestors().find(|d| crate::detect::is_rdr2_dir(d)).map(Path::to_path_buf)
+    path.ancestors()
+        .find(|d| crate::detect::game_of(d, &["rdr2"]) == Some(rage_core::game::Game::Rdr2))
+        .map(Path::to_path_buf)
 }
 
 /// The archive keys saved by `openrage rdr2-keys`; `None` before that.
@@ -302,6 +358,7 @@ pub fn load_names(game_dir: &Path) -> Option<Arc<rage_rpf::rpf8_names::NameIndex
 /// system: the keys and the file names. `Ok(true)` when the keys are there;
 /// an error when the key file is damaged (the names are registered anyway).
 pub fn register(game_dir: &Path) -> anyhow::Result<bool> {
+    rage_formats::names::register_words(load_words(game_dir));
     let names = load_names(game_dir);
     if let Some(n) = &names {
         register_names(n);

@@ -78,7 +78,7 @@ fn a_changed_look_is_written_to_the_model() {
 
 #[test]
 fn changing_the_look_of_an_image_does_nothing() {
-    let state = state(Content::Image(slint::Image::default()));
+    let state = state(Content::Image(slint::Image::default(), None));
     let called = Cell::new(false);
     change_look(&state.borrow(), |_| called.set(true));
     set_tint(&state.borrow(), 0, Some([1.0; 3]));
@@ -180,4 +180,58 @@ fn fps_is_the_rate_of_one_picture_and_then_smoothed() {
     let next = smooth_fps(first, Duration::from_millis(10));
     assert!(next > 50.0 && next < 100.0);
     assert!(smooth_fps(0.0, Duration::ZERO).is_finite());
+}
+
+/// An ambulance whose livery layer shows the first of its two signs.
+fn ambulance() -> Arc<ModelPreview> {
+    let mut paint = shader(CLOTH, true);
+    paint.samplers.push((rage_formats::drawable::param::DIFFUSE_TEX2, "ambulance_sign_1".into()));
+    paint.textures.push("ambulance_sign_1".into());
+    let body = rage_formats::drawable::Drawable { shaders: vec![paint], ..Default::default() };
+    let mut loaded = openrage_app::models::LoadedModel::from_drawables(vec![("ambulance".into(), body)]);
+    let pictures = [format!("{CLOTH}_tex"), "ambulance_sign_1".into(), "ambulance_sign_2".into()];
+    loaded.set_shared(pictures.iter().map(|n| Arc::new(texture(n))).collect());
+    loaded.liveries = openrage_app::models::Liveries {
+        names: vec!["ambulance_sign_1".into(), "ambulance_sign_2".into()],
+        current: 0,
+    };
+    Arc::new(crate::model_preview(loaded))
+}
+
+#[test]
+fn the_livery_list_shows_only_a_choice() {
+    let h = harness(Content::Model(ambulance()));
+    show_liveries(&h.win, &h.state.borrow().model().unwrap().loaded);
+    let names: Vec<String> = h.win.get_liveries().iter().map(|n| n.to_string()).collect();
+    assert_eq!(names, ["ambulance_sign_1", "ambulance_sign_2"]);
+    assert_eq!(h.win.get_livery_index(), 0);
+
+    let mut one = ambulance().loaded.clone();
+    one.liveries.names.truncate(1);
+    show_liveries(&h.win, &one);
+    assert_eq!(h.win.get_liveries().row_count(), 0);
+}
+
+#[test]
+fn choosing_a_livery_swaps_its_picture_and_keeps_the_look() {
+    let h = harness(Content::Model(ambulance()));
+    change_look(&h.state.borrow(), |look| look.materials[0].tint = [0.5, 0.5, 0.5, 1.0]);
+    let before = Arc::clone(h.state.borrow().model().unwrap());
+    set_livery(&h.win.as_weak(), &h.state, 1);
+    let st = h.state.borrow();
+    let after = st.model().unwrap();
+    assert!(!Arc::ptr_eq(&before, after), "the viewer shows the model with the other livery");
+    assert_eq!(after.loaded.liveries.current, 1);
+    assert_eq!(after.loaded.drawables[0].1.shaders[0].overlay_texture(), Some("ambulance_sign_2"));
+    assert_eq!(after.look.read().unwrap().materials[0].tint, [0.5, 0.5, 0.5, 1.0]);
+    // The base picture is not decoded again.
+    let [old_base, ..] = before.materials.pictures(0, 0);
+    let [new_base, new_livery, ..] = after.materials.pictures(0, 0);
+    assert!(Arc::ptr_eq(old_base.unwrap(), new_base.unwrap()));
+    assert!(new_livery.is_some());
+    drop(st);
+    // The livery shown already changes nothing.
+    let shown = Arc::clone(h.state.borrow().model().unwrap());
+    set_livery(&h.win.as_weak(), &h.state, 1);
+    assert!(Arc::ptr_eq(&shown, h.state.borrow().model().unwrap()));
 }

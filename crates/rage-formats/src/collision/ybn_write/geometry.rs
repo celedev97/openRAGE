@@ -9,33 +9,33 @@ use rage_resource::ResourceError;
 use super::{CollisionMesh, LEAF_ITEMS, MAX_TRIANGLES, SUBTREE_NODES, bad};
 
 /// Vertices, polygons and hierarchy of a mesh, in the bound's order.
-pub(super) struct Built {
-    pub(super) min: [f32; 3],
-    pub(super) max: [f32; 3],
-    pub(super) quantum: [f32; 3],
-    pub(super) centre: [f32; 3],
-    pub(super) vertices: Vec<[i16; 3]>,
+pub(in crate::collision) struct Built {
+    pub(in crate::collision) min: [f32; 3],
+    pub(in crate::collision) max: [f32; 3],
+    pub(in crate::collision) quantum: [f32; 3],
+    pub(in crate::collision) centre: [f32; 3],
+    pub(in crate::collision) vertices: Vec<[i16; 3]>,
     /// (corners, area, neighbours, material index)
-    pub(super) polygons: Vec<Polygon>,
-    pub(super) materials: Vec<u8>,
-    pub(super) nodes: Vec<Node>,
-    pub(super) subtrees: Vec<(usize, usize)>,
-    pub(super) bvh_quantum: [f32; 3],
+    pub(in crate::collision) polygons: Vec<Polygon>,
+    pub(in crate::collision) materials: Vec<u8>,
+    pub(in crate::collision) nodes: Vec<Node>,
+    pub(in crate::collision) subtrees: Vec<(usize, usize)>,
+    pub(in crate::collision) bvh_quantum: [f32; 3],
 }
 
 /// A polygon: corners, area, neighbours, material index.
 type Polygon = ([u16; 3], f32, [i16; 3], u8);
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Node {
-    pub(super) min: [f32; 3],
-    pub(super) max: [f32; 3],
+pub(in crate::collision) struct Node {
+    pub(in crate::collision) min: [f32; 3],
+    pub(in crate::collision) max: [f32; 3],
     /// Leaf: first polygon and count; inner: subtree size and 0.
-    pub(super) item: usize,
-    pub(super) count: usize,
+    pub(in crate::collision) item: usize,
+    pub(in crate::collision) count: usize,
 }
 
-pub(super) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+pub(in crate::collision) fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
@@ -43,7 +43,7 @@ fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
 
-pub(super) fn build_geometry(mesh: &CollisionMesh, default_material: u8) -> Result<Built, ResourceError> {
+pub(in crate::collision) fn build_geometry(mesh: &CollisionMesh, default_material: u8) -> Result<Built, ResourceError> {
     let tris: Vec<[usize; 3]> =
         mesh.indices.as_chunks::<3>().0.iter().map(|t| [t[0] as usize, t[1] as usize, t[2] as usize]).collect();
     if tris.len() > MAX_TRIANGLES {

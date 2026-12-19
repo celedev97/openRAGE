@@ -3,7 +3,7 @@ name: Release bundle
 # One download with every system's version, for mod sites that host a single
 # file per release (GTA5-Mods, Nexus Mods, …).
 #
-# It runs after the Release workflow has published a tag's release: it takes
+# The Release workflow calls it while a tag's release is still a draft: it takes
 # that release's Linux .tar.gz, Windows .zip and, if there is one, the macOS
 # .tar.gz (a preview, so it may be missing), unpacks them into `linux/`,
 # `windows/` and `macos/` next to a short README and the license files, and
@@ -11,11 +11,17 @@ name: Release bundle
 # checksum is added to SHA256SUMS.txt). Nothing is built again.
 #
 # "Run workflow" (manual) makes the bundle for an existing release tag; with
-# "upload" off it is only kept as a workflow artifact, to check it first.
+# "upload" off it is only kept as a workflow artifact, to check it first. An
+# immutable release takes no more files once it is published.
 on:
-  workflow_run:
-    workflows: [Release]
-    types: [completed]
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      upload:
+        type: boolean
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -31,19 +37,13 @@ permissions:
 
 jobs:
   bundle:
-    # After Release: only for successful tag pushes (manual Release runs publish nothing).
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push' &&
-       startsWith(github.event.workflow_run.head_branch, 'v'))
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
-      TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
-      UPLOAD: ${{ github.event_name == 'workflow_run' || inputs.upload }}
+      TAG: ${{ inputs.tag }}
+      UPLOAD: ${{ inputs.upload }}
     steps:
-      # The default branch: it has the bundle README also for older tags.
+      # Run by hand, this is the default branch: it has the bundle README also for older tags.
       - uses: actions/checkout@v5
       - name: Download the archives of the release
         run: |
@@ -98,6 +98,7 @@ jobs:
           name: bundle
           path: out/*.zip
           if-no-files-found: error
+          overwrite: true
       - name: Attach the bundle to the release
         if: env.UPLOAD == 'true'
         run: |

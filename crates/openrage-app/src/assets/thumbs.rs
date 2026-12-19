@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use rage_formats::drawable::Skeleton;
+
 use super::Category;
 use crate::render::View;
 
@@ -44,6 +46,25 @@ pub fn view(category: Category) -> View {
         Category::Peds => View { yaw: -1.25, pitch: 0.1, zoom: 1.0 },
         Category::Weapons => View { yaw: 1.57, pitch: 0.12, zoom: 1.0 },
     }
+}
+
+/// [`view`] for a model of the category: peds of GTA IV are built facing
+/// either way, as the bones of their feet tell, and are seen from the front.
+pub fn view_of(category: Category, skeleton: Option<&Skeleton>) -> View {
+    let mut view = view(category);
+    if category == Category::Peds && skeleton.is_some_and(faces_back) {
+        view.yaw += std::f32::consts::PI;
+    }
+    view
+}
+
+/// Whether a GTA IV ped faces +Y: its toes lie that way from its foot.
+fn faces_back(skeleton: &Skeleton) -> bool {
+    // `Char_L_Toe0` in most skeletons, `Char_L_Toe` in some.
+    let toe = skeleton.find_name("Char_L_Toe0").or_else(|| skeleton.find_name("Char_L_Toe"));
+    let Some((foot, toe)) = skeleton.find_name("Char_L_Foot").zip(toe) else { return false };
+    let at = skeleton.world_transforms();
+    at[toe][13] > at[foot][13]
 }
 
 /// Turns premultiplied RGBA (as the GPU renders) into straight RGBA.

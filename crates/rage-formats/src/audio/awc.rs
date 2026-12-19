@@ -32,13 +32,26 @@ use rage_core::bytes::LeRead;
 
 const MAGIC: u32 = 0x5441_4441; // "ADAT"
 
+/// Most samples reserved up front for a sound whose length comes from the file
+/// (a minute and a half of 48 kHz audio); longer sounds grow as they decode.
+/// A crafted header could otherwise ask for gigabytes before a byte is read.
+const PREALLOCATE_SAMPLES: usize = 1 << 22;
+
 /// Decrypts a buffer in place with the AWC key.
 pub type Decrypt<'a> = &'a dyn Fn(&mut [u8]);
 
 /// Per channel of a stream, per block: data, samples to skip, samples.
 type StreamBlocks<'a> = Vec<Vec<(&'a [u8], usize, usize)>>;
 
+mod resample;
 mod stream;
+mod stream_write;
+mod write;
+
+pub use write::{
+    ADPCM_BLOCK_SAMPLES, AdpcmState, Anim, NewSound, Order, Playback, WriteError, codec_for, encode_adpcm,
+    encode_adpcm_from,
+};
 
 pub const CHUNK_DATA: u8 = 0x55;
 pub const CHUNK_FORMAT: u8 = 0xFA;
@@ -46,6 +59,8 @@ pub const CHUNK_STREAM_FORMAT: u8 = 0x48;
 pub const CHUNK_SEEK_TABLE: u8 = 0xA3;
 pub const CHUNK_MARKERS: u8 = 0xBD;
 pub const CHUNK_PEAK: u8 = 0x36;
+/// A sound's facial animation: a clip resource, as in a `.yclip` file.
+pub const CHUNK_ANIMATION: u8 = 0x5C;
 /// RDR2: a sound's format, with the Vorbis headers.
 pub const CHUNK_FORMAT_RDR2: u8 = 0x76;
 /// RDR2: a stream channel's Vorbis headers.
@@ -233,7 +248,7 @@ fn chunk_table_start(data: &[u8], flags: u16, count: usize) -> Result<(usize, bo
 
 /// The stream table: id and chunk count of every stream.
 fn read_stream_infos(data: &[u8], count: usize, o: &mut usize) -> Result<Vec<(u32, usize)>, AwcError> {
-    let mut infos = Vec::with_capacity(count);
+    let mut infos = Vec::with_capacity(count.min(data.len() / 4));
     for _ in 0..count {
         let v = u32_at(data, *o)?;
         infos.push((v & 0x1FFF_FFFF, (v >> 29) as usize));
@@ -460,7 +475,8 @@ const IMA_STEP: [i32; 89] = [
 /// IMA ADPCM in 2048-byte blocks: step index (byte 0), predictor (i16 at 2),
 /// then 4-bit samples, low nibble first.
 pub fn decode_adpcm(data: &[u8], samples: usize) -> Vec<i16> {
-    let mut out = Vec::with_capacity(samples);
+    // Two samples per byte at most, whatever `samples` asks for.
+    let mut out = Vec::with_capacity(samples.min(data.len().saturating_mul(2)));
     for block in data.chunks(2048) {
         if block.len() < 4 || out.len() >= samples {
             break;
@@ -815,7 +831,7 @@ impl Awc {
         let channels = self.stream_channels()?;
         let mut decoded = Vec::with_capacity(channels.len());
         for (blocks, sound) in channels.iter().zip(&self.sounds) {
-            let mut out = Vec::with_capacity(sound.samples as usize);
+            let mut out = Vec::with_capacity((sound.samples as usize).min(PREALLOCATE_SAMPLES));
             for (b, (data, skip, samples)) in blocks.iter().enumerate() {
                 let limit = if sound.codec == Codec::Adpcm { *samples } else { 0 };
                 let mut pcm = decode_codec(sound, &self.data, data, limit).map_err(|e| {

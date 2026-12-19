@@ -3,7 +3,7 @@
 
 import { ComboBox, ListView, Palette } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { AccentButton, Button, Card, FormatIcon, LineEdit, WindowFooter } from "../widgets.slint";
+import { AccentButton, Button, Card, FormatIcon, LineEdit, Spinner, WindowFooter } from "../widgets.slint";
 
 // A hit of the search window.
 export struct SearchHit {
@@ -109,6 +109,15 @@ export component SearchWindow inherits Window {
                             accessible-label: @tr("Search");
                             accepted(text) => { root.search(text); }
                             init => { self.focus(); }
+                        }
+                        if root.busy: VerticalLayout {
+                            alignment: center;
+                            Spinner {
+                                width: 20px;
+                                height: 20px;
+                                indeterminate: true;
+                                label: @tr("Searching…");
+                            }
                         }
                         AccentButton {
                             text: root.busy ? @tr("Searching…") : @tr("Search");
@@ -306,7 +315,7 @@ export component SearchWindow inherits Window {
                         text: root.shown == "" ? "" : root.selected >= 0 ? @tr("{} results · {}", root.hits.length, root.hits[root.selected].location) : @tr("{} results", root.hits.length);
                     }
                     Button {
-                        text: @tr("Show in folder");
+                        text: @tr("Go to its folder");
                         enabled: root.selected >= 0 && root.selected < root.hits.length;
                         clicked => { root.open-hit(root.selected); }
                     }

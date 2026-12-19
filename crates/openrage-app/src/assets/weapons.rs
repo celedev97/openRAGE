@@ -103,6 +103,7 @@ pub fn weapon(info: &WeaponInfo, meta_path: &str, found: &Found) -> Option<Asset
         None => "other".to_owned(),
     };
     Some(Asset {
+        game: super::GTA5,
         category: Category::Weapons,
         title: label_text(&found.texts, value(f, "HumanNameHash").filter(|l| !l.eq_ignore_ascii_case("WT_INVALID")))
             .unwrap_or_else(|| name.clone()),

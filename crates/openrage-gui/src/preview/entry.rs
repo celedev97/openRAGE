@@ -179,6 +179,16 @@ pub(super) fn gta4_wpl(a: &rage_rpf::Gta4Archive, i: rage_rpf::Gta4EntryId) -> (
     (meta, text)
 }
 
+/// GTA IV path nodes or a navigation mesh as text.
+pub(super) fn gta4_text_form(
+    a: &rage_rpf::Gta4Archive,
+    i: rage_rpf::Gta4EntryId,
+    form: openrage_app::gta4::TextForm,
+) -> (Meta, String) {
+    let converted = a.read(i).map_err(anyhow::Error::from).and_then(|d| form.to_text(None, &d));
+    table_text_preview(form.name(), converted)
+}
+
 /// A GTA IV script's facts and the strings it uses.
 pub(super) fn gta4_sco(a: &rage_rpf::Gta4Archive, i: rage_rpf::Gta4EntryId) -> (Meta, String) {
     let mut meta = Meta::new();

@@ -75,12 +75,12 @@ fn the_editor_reports_a_script_that_cannot_be_disassembled() {
 }
 
 #[test]
-fn the_editor_reports_an_rdr2_text_table_outside_an_rdr2_archive() {
+fn the_editor_reports_a_damaged_rdr2_text_table() {
     let dir = Scratch::new("docs-open-yldb");
     dir.write("a.yldb", b"x");
     let ui = open_game_dir(&dir);
     open_editor(&ui, "a.yldb".into());
-    assert_eq!(ui.get_status(), "Cannot read a.yldb: a.yldb is not a file in a Red Dead Redemption 2 archive");
+    assert_eq!(ui.get_status(), "Cannot read a.yldb: not an RSC8 resource");
 }
 
 #[test]

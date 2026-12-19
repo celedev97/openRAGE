@@ -5,7 +5,8 @@ use crate::*;
 /// Selecting an `.awc`: its sounds as a list (click one to play it).
 /// A container with only one sound is played like a sound.
 pub(crate) fn show_audio_container(ui: &AppWindow, vpath: String, mut info: Meta, generation: u64) {
-    let (keys, rdr2) = with_app(|a| (a.keys.clone(), a.game_dir.as_deref().is_some_and(is_rdr2_dir)));
+    let keys = with_app(|a| a.keys.clone());
+    let rdr2 = current_game(&["rdr2"]) == Some(Game::Rdr2);
     let parse = |d: Vec<u8>| -> anyhow::Result<rage_formats::awc::Awc> {
         if rdr2 { Ok(rage_formats::awc::Awc::parse_rdr2(d)?) } else { openrage_app::audio::parse(d, keys.as_deref()) }
     };
@@ -74,7 +75,7 @@ pub(crate) fn start_sound_preview(
             if counter.load(Ordering::SeqCst) != generation {
                 return;
             }
-            ui.set_preview_loading(false);
+            preview_loaded(&ui);
             let mut meta = info.clone();
             match result {
                 Ok(pcm) => {

@@ -1,32 +1,37 @@
 //! The cards of the asset page and their preview pictures: rendered with a
-//! mod, made on this computer, or shipped with the program.
+//! mod, made on this computer, or from the downloaded picture pack.
 
 use super::*;
 
-/// The pictures of `category` made on this computer, by file name.
-pub(super) fn cached_names(category: Category) -> HashSet<String> {
-    let Some(dir) = thumbs::cache_root().map(|r| r.join(GAME).join(category.key())) else { return HashSet::new() };
+/// The pictures of `category` of `game` made on this computer, by file name.
+pub(super) fn cached_names(game: Game, category: Category) -> HashSet<String> {
+    let Some(dir) = thumbs::cache_root().map(|r| r.join(game.key()).join(category.key())) else {
+        return HashSet::new();
+    };
     let Ok(entries) = std::fs::read_dir(dir) else { return HashSet::new() };
     entries.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
 }
 
-pub(super) fn cached_file(category: Category, name: &str) -> Option<PathBuf> {
-    Some(thumbs::cache_root()?.join(relative(category, name))).filter(|p| p.is_file())
+pub(super) fn cached_file(v: &Asset) -> Option<PathBuf> {
+    Some(thumbs::cache_root()?.join(relative(v))).filter(|p| p.is_file())
 }
 
-pub(super) fn embedded(category: Category, name: &str) -> Option<&'static [u8]> {
-    static BY_PATH: OnceLock<HashMap<&'static str, &'static [u8]>> = OnceLock::new();
-    BY_PATH.get_or_init(|| EMBEDDED.iter().copied().collect()).get(relative(category, name).as_str()).copied()
+/// The picture of an asset in the downloaded picture pack of its game.
+pub(super) fn from_pack(v: &Asset) -> Option<Vec<u8>> {
+    openrage_app::assets::packs::opened(v.game.key())?.get(&relative(v))
+}
+
+/// Whether the downloaded picture pack has a picture of the asset.
+pub(super) fn in_pack(v: &Asset) -> bool {
+    openrage_app::assets::packs::opened(v.game.key()).is_some_and(|p| p.contains(&relative(v)))
 }
 
 /// The preview picture of an asset: rendered with its mod (while a mod
-/// changes it), else made on this computer, else shipped.
+/// changes it), else made on this computer, else from the picture pack.
 pub(super) fn picture(v: &Asset, modded: bool) -> Option<Image> {
-    let (category, name) = (v.category, v.name.as_str());
-    let own = modded.then(|| modded_file(v)).flatten().or_else(|| cached_file(category, name));
-    let cached = own.and_then(|f| std::fs::read(f).ok());
-    let data = cached.as_deref().or_else(|| embedded(category, name))?;
-    let p = openrage_app::pictures::decode("picture.webp", data).ok()?;
+    let own = modded.then(|| modded_file(v)).flatten().or_else(|| cached_file(v));
+    let data = own.and_then(|f| std::fs::read(f).ok()).or_else(|| from_pack(v))?;
+    let p = openrage_app::pictures::decode("picture.webp", &data).ok()?;
     Some(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&p.rgba, p.width, p.height)))
 }
 

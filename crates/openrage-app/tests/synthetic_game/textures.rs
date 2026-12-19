@@ -48,7 +48,12 @@ fn pool_file() -> Vec<u8> {
 }
 
 fn model_using(parameter: u32, texture: &str) -> Vec<(String, Drawable)> {
-    let shader = Shader { name_hash: 0, textures: vec![texture.into()], samplers: vec![(parameter, texture.into())] };
+    let shader = Shader {
+        name_hash: 0,
+        textures: vec![texture.into()],
+        samplers: vec![(parameter, texture.into())],
+        ..Default::default()
+    };
     vec![("m".to_owned(), Drawable { shaders: vec![shader], ..Default::default() })]
 }
 

@@ -82,22 +82,6 @@ fn folders_cannot_be_edited() {
 }
 
 #[test]
-fn an_rdr2_result_is_the_header_and_the_changed_pages() {
-    let changed = Resource { version: 2, system: vec![1, 2, 3], graphics: vec![4, 5] };
-    let original: Vec<u8> = (0..40).collect();
-    let result = rdr2_result(original.clone(), &changed, 2);
-    assert_eq!(&result.file[..16], &original[..16]);
-    assert_eq!(&result.file[16..], [1, 2, 3, 4, 5]);
-    assert_eq!((result.in_place, result.replaced, result.added, result.removed), (true, 2, 0, 0));
-}
-
-#[test]
-fn rewriting_something_that_is_no_rdr2_dictionary_is_an_error() {
-    let err = rdr2_rewrite(&empty_resource(), &[]).err().unwrap();
-    assert!(err.to_string().starts_with("reading the texture dictionary"), "{err}");
-}
-
-#[test]
 fn only_missing_room_is_a_reason_to_skip_a_check() {
     let format = |m: &str| ResourceError::Format(m.into());
     assert!(no_room(&format("the texture does not fit")));

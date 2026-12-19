@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use openrage_app::openformats::{self as ofs, ImportOptions, Kind};
-use rage_formats::drawable::{self, Drawable};
+use rage_formats::drawable;
 use rage_formats::openformats as of;
 use rage_resource::{Resource, ResourceError};
 
@@ -31,8 +31,11 @@ pub(crate) fn cmd_export_openformats(
     out: &Path,
     keys: Option<Arc<GtaVKeys>>,
 ) -> Result<()> {
-    let (res, _) = read_game_file(game_dir, vpath, keys)?;
-    let files = ofs::export(&res, file_name(vpath))?;
+    let files = if openrage_app::audio::is_audio(vpath) {
+        openrage_app::audio::export_oac(&openrage_app::audio::load(game_dir, keys, vpath)?, file_name(vpath))?
+    } else {
+        ofs::export(&read_game_file(game_dir, vpath, keys)?.0, file_name(vpath))?
+    };
     let main = ofs::write_files(out, &files)?;
     let bytes: usize = files.iter().map(|f| f.data.len()).sum();
     outln!("Exported {} files ({}) to {}", files.len(), human(bytes as u64), out.display());
@@ -69,9 +72,9 @@ pub(crate) fn cmd_import_openformats(
 }
 
 /// Every model and texture dictionary of the game as openFormats text and
-/// back: the text must read back as the same model. GTA V Enhanced drawables
-/// and fragments are also imported back onto themselves (meshes written
-/// anew), and what the game reads from the result must match the original.
+/// back: the text must read back as the same model. The models are also
+/// imported back onto themselves (meshes written anew), and the result must
+/// hold the same models: every detail level, model and vertex component.
 pub(crate) fn cmd_verify_openformats(game_dir: &Path, within: &str, keys: Option<Arc<GtaVKeys>>) -> Result<()> {
     let starts = archive_roots(game_dir, within, keys)?;
     let started = Instant::now();
@@ -99,7 +102,7 @@ struct ModelFile<'a> {
 }
 
 /// Exports one game file as openFormats text and checks it reads back the same,
-/// then (Enhanced drawables and fragments) imports it back onto itself.
+/// then (models) imports it back onto itself.
 fn verify_file(res: &Resource, name: &str, flags: (u32, u32), s: &mut VerifyStats) -> Result<()> {
     let kind = Kind::of_game_file(name).expect("filtered");
     let files = ofs::export(res, name)?;
@@ -113,11 +116,10 @@ fn verify_file(res: &Resource, name: &str, flags: (u32, u32), s: &mut VerifyStat
     text_round_trip(kind, &model)?;
     s.text += 1;
     // Back onto the game file.
-    let enhanced = res.version == drawable::VERSION_YDR_ENHANCED || res.version == drawable::VERSION_YFT_ENHANCED;
-    if !enhanced || !matches!(kind, Kind::Drawable | Kind::Fragment) {
+    if kind == Kind::Textures {
         return Ok(());
     }
-    import_back(&model, s)
+    import_back(kind, &model, s)
 }
 
 fn text_round_trip(kind: Kind, m: &ModelFile) -> Result<()> {
@@ -180,26 +182,86 @@ fn textures_round_trip(m: &ModelFile) -> Result<()> {
     Ok(())
 }
 
-/// Imports the model back onto itself and compares what the game reads from it.
-fn import_back(m: &ModelFile, s: &mut VerifyStats) -> Result<()> {
+/// Imports the model back onto itself and compares the models in the result.
+fn import_back(kind: Kind, m: &ModelFile, s: &mut VerifyStats) -> Result<()> {
     let res = m.res;
     let options = ImportOptions { always_rebuild_meshes: true };
     let imported = match ofs::import_with(res, m.flags, m.name, m.src, m.main, options) {
         Ok(i) => i,
         Err(e) => {
-            note_not_writable(s, m.name, &e.to_string());
+            note_not_writable(s, m.name, &format!("{e:#}"));
             return Ok(());
         }
     };
     let file = imported.file.context("nothing written")?;
-    let (before, after) = if res.version == drawable::VERSION_YFT_ENHANCED {
-        (drawable::parse_yft(res)?, rage_formats::ydr_write::read_back(&file)?)
-    } else {
-        (drawable::parse_ydr(res)?, rage_formats::ydr_write::read_back(&file)?)
-    };
-    compare_read_back(&before, &after)?;
+    let written = Resource::from_rsc7(&file)?;
+    read_by_the_viewer(kind, &written)?;
+    compare_imported(kind, m.name, res, &written)?;
     s.imported += 1;
     Ok(())
+}
+
+/// The drawables of a model and of it imported back onto itself must be the same.
+fn compare_imported(kind: Kind, name: &str, res: &Resource, written: &Resource) -> Result<()> {
+    let (before, after) = (drawables(kind, name, res)?, drawables(kind, name, written)?);
+    if before.len() != after.len() {
+        bail!("{} drawables, {} after importing", before.len(), after.len());
+    }
+    for (a, b) in before.iter().zip(&after) {
+        if let Some(d) = of::rewritten_difference(a, b) {
+            bail!("after importing {}: {d}", a.name);
+        }
+    }
+    if level_masks(kind, res)? != level_masks(kind, written)? {
+        bail!("after importing: the masks of the detail levels differ");
+    }
+    Ok(())
+}
+
+/// The other reader (the viewer's) must take the result, too.
+fn read_by_the_viewer(kind: Kind, res: &Resource) -> Result<()> {
+    match kind {
+        Kind::Drawable => drop(drawable::parse_ydr(res)?),
+        Kind::Fragment => drop(drawable::parse_yft(res)?),
+        Kind::Dictionary => drop(drawable::parse_ydd(res)?),
+        Kind::Textures => {}
+    }
+    Ok(())
+}
+
+/// What the drawables keep about the draw buckets and render masks of their
+/// levels (the text has only the render masks).
+fn level_masks(kind: Kind, res: &Resource) -> Result<Vec<[u32; 4]>> {
+    let mask = |root: u64, k: u64| res.u32(root + 0x80 + k * 4);
+    let masks = |r: u64| Ok([mask(r, 0)?, mask(r, 1)?, mask(r, 2)?, mask(r, 3)?]);
+    drawable_roots(kind, res)?.into_iter().map(masks).collect()
+}
+
+/// Where the drawables of a model file are.
+fn drawable_roots(kind: Kind, res: &Resource) -> Result<Vec<u64>> {
+    const ROOT: u64 = 0x5000_0000;
+    Ok(match kind {
+        Kind::Fragment => vec![res.u64(ROOT + 0x30)?],
+        Kind::Dictionary => {
+            let list = res.u64(ROOT + 0x30)?;
+            (0..u64::from(res.u16(ROOT + 0x38)?)).map(|i| res.u64(list + i * 8)).collect::<Result<_, _>>()?
+        }
+        Kind::Drawable | Kind::Textures => vec![ROOT],
+    })
+}
+
+/// Every drawable of a model file.
+fn drawables(kind: Kind, name: &str, res: &Resource) -> Result<Vec<of::OfDrawable>> {
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    Ok(match kind {
+        Kind::Drawable => vec![of::read_ydr(res, stem)?],
+        Kind::Fragment => {
+            let f = of::read_yft(res, stem)?;
+            std::iter::once(f.drawable).chain(f.children.into_iter().map(|(_, d)| d)).collect()
+        }
+        Kind::Dictionary => of::read_ydd(res)?,
+        Kind::Textures => Vec::new(),
+    })
 }
 
 /// The model writer's limits: grouped by reason.
@@ -304,7 +366,7 @@ fn report_verify(total: &VerifyStats, started: Instant) -> Result<()> {
         outln!("not written back ({n}×), e.g. {example}");
     }
     outln!(
-        "{} files as openFormats text and back ({}), {} Enhanced models imported back onto themselves, {skipped} beyond the model writer, {} errors ({:.1}s)",
+        "{} files as openFormats text and back ({}), {} models imported back onto themselves, {skipped} beyond the model writer, {} errors ({:.1}s)",
         total.text,
         human(total.bytes as u64),
         total.imported,
@@ -329,70 +391,4 @@ fn failure_kinds(errors: &[String]) -> Vec<(String, usize)> {
     let mut kinds: Vec<_> = kinds.into_iter().collect();
     kinds.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     kinds
-}
-
-/// What the game reads from a model imported back onto itself must be the
-/// original: the same meshes (to the text's precision), shaders, textures
-/// and bones.
-fn compare_read_back(a: &Drawable, b: &Drawable) -> Result<()> {
-    if a.meshes.len() != b.meshes.len() {
-        bail!("{} meshes, {} after importing", a.meshes.len(), b.meshes.len());
-    }
-    for (i, (x, y)) in a.meshes.iter().zip(&b.meshes).enumerate() {
-        compare_mesh(i, x, y)?;
-    }
-    let names = |d: &Drawable| -> Vec<(u32, Vec<String>)> {
-        d.shaders.iter().map(|s| (s.name_hash, s.textures.clone())).collect()
-    };
-    if names(a) != names(b) {
-        bail!("shaders differ after importing");
-    }
-    let bones = |d: &Drawable| -> Vec<(String, u16, i16)> {
-        d.skeleton.iter().flat_map(|s| &s.bones).map(|b| (b.name.clone(), b.tag, b.parent)).collect()
-    };
-    if bones(a) != bones(b) {
-        bail!("bones differ after importing");
-    }
-    let textures = |d: &Drawable| -> Vec<(String, usize)> {
-        d.textures.iter().flat_map(|t| &t.textures).map(|t| (t.name.clone(), t.data.len())).collect()
-    };
-    if textures(a) != textures(b) {
-        bail!("embedded textures differ after importing");
-    }
-    Ok(())
-}
-
-fn close(x: f32, y: f32) -> bool {
-    x == y || (x - y).abs() <= 1e-4 + 1e-5 * x.abs().max(y.abs()) || (x.is_nan() && y.is_nan())
-}
-
-fn close_all(x: &[f32], y: &[f32]) -> bool {
-    x.len() == y.len() && x.iter().zip(y).all(|(p, q)| close(*p, *q))
-}
-
-fn near_normals(p: &[[f32; 3]], q: &[[f32; 3]]) -> bool {
-    p.len() == q.len() && p.iter().zip(q).all(|(u, v)| (0..3).all(|k| (u[k] - v[k]).abs() < 0.01 || u[k].is_nan()))
-}
-
-fn compare_mesh(i: usize, x: &drawable::Mesh, y: &drawable::Mesh) -> Result<()> {
-    if x.indices != y.indices || x.shader != y.shader {
-        bail!("mesh {i}: triangles or shader differ after importing");
-    }
-    if !close_all(x.positions.as_flattened(), y.positions.as_flattened()) {
-        bail!("mesh {i}: positions differ after importing");
-    }
-    compare_mesh_attributes(i, x, y)
-}
-
-fn compare_mesh_attributes(i: usize, x: &drawable::Mesh, y: &drawable::Mesh) -> Result<()> {
-    if !x.uvs.is_empty() && !close_all(x.uvs.as_flattened(), y.uvs.as_flattened()) {
-        bail!("mesh {i}: texture coordinates differ after importing");
-    }
-    if !x.normals.is_empty() && !near_normals(&x.normals, &y.normals) {
-        bail!("mesh {i}: normals differ after importing");
-    }
-    if !x.colors.is_empty() && !close_all(x.colors.as_flattened(), y.colors.as_flattened()) {
-        bail!("mesh {i}: colours differ after importing");
-    }
-    Ok(())
 }

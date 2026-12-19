@@ -17,7 +17,7 @@ pub(crate) fn start_index_update(ui: &AppWindow) {
     ui.set_index_progress(-1.0);
     std::thread::spawn(move || {
         let current = Arc::clone(&cancel);
-        if is_rdr2_dir(&game_dir) {
+        if openrage_app::detect::game_of(&game_dir, &["rdr2"]) == Some(Game::Rdr2) {
             prepare_rdr2(&game_dir, &cancel, &weak);
         }
         let (result, stopped) = run_index_update(&game_dir, keys, &cancel, &weak);
@@ -135,7 +135,7 @@ fn update_index(
     let _updating = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
     let path = index_path(game_dir).ok_or_else(|| std::io::Error::other("no cache directory"))?;
     let mut index = Index::open(&path)?;
-    if is_rdr2_dir(game_dir)
+    if openrage_app::detect::game_of(game_dir, &["rdr2"]) == Some(Game::Rdr2)
         && let Some(stamp) = openrage_app::paths::rdr2_names(game_dir).and_then(|p| rdr2_names::names_stamp(&p))
     {
         index.set_names_stamp(&stamp)?;
@@ -149,7 +149,7 @@ fn update_index(
     })?;
     *stopped = stats.cancelled;
     let due = stats.archives_indexed > 0 || !openrage_app::rpf9::knows_names();
-    if !*stopped && due && detect::is_gta6_dir(game_dir) {
+    if !*stopped && due && detect::game_of(game_dir, &["gta6"]) == Some(Game::Gta6) {
         // Names are a help, not needed.
         let _ = openrage_app::rpf9::learn_names(&mut index);
     }
@@ -203,8 +203,10 @@ pub(crate) fn search_then(
         return false;
     };
     let generation = counter.fetch_add(1, Ordering::SeqCst) + 1;
+    let loading = loading::work(ui);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
+        let _loading = loading;
         let started = Instant::now();
         let found = index_path(&game_dir)
             .ok_or_else(|| "no cache directory".to_owned())

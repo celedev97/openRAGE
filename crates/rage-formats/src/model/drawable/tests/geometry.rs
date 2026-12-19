@@ -261,3 +261,19 @@ fn a_legacy_drawable_gives_its_attributes() {
     assert_eq!(mesh.uvs, [[1.0, 2.0]; 3]);
     assert_eq!(mesh.uvs1, [[0.5, 0.75]; 3]);
 }
+
+#[test]
+fn a_legacy_buffer_without_locked_data_uses_its_second_pointer() {
+    let mut m = Mem::new();
+    let decl = legacy_decl(&mut m, 1, 6);
+    let vdata: Vec<u8> = [1.0f32, 2.0, 3.0].iter().flat_map(|f| f.to_le_bytes()).collect();
+    let g = legacy_geometry(&mut m, 1, 12, &vdata, decl, &[0, 0, 0]);
+    let md = model(&mut m, &[g], None, 0x28, 0);
+    drawable_at(&mut m, Some(SYS), 0, &[md]);
+    let mut res = m.res(VERSION_YDR_LEGACY);
+    let vb = (res.u64(g + 0x18).unwrap() - SYS) as usize;
+    res.system.copy_within(vb + 0x10..vb + 0x18, vb + 0x20);
+    res.system[vb + 0x10..vb + 0x18].fill(0);
+    let d = parse_ydr(&res).unwrap();
+    assert_eq!(d.meshes[0].positions, [[1.0, 2.0, 3.0]]);
+}

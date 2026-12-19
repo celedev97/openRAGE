@@ -2,7 +2,7 @@ use rage_resource::Resource;
 
 use super::*;
 use crate::texture::{Dimension, Format};
-use crate::ytd::{Stored, parse, parse_rdr2};
+use crate::ytd::{Stored, parse};
 
 fn texture(name: &str, size: u32, format: Format, fill: u8) -> Texture {
     let t = Texture {
@@ -225,7 +225,7 @@ fn an_enhanced_dictionary_keeps_dxgi_only_formats() {
 #[test]
 fn rdr2_and_gta4_dictionaries_cannot_be_rebuilt() {
     let rdr2 = rebuild(&dictionary(Layout::Rdr2, vec![texture("a", 4, Format::BC1_UNORM, 1)], true)).unwrap_err();
-    assert_eq!(rdr2.to_string(), "Red Dead Redemption 2 texture dictionaries cannot be written yet");
+    assert_eq!(rdr2.to_string(), "Red Dead Redemption 2 dictionaries are written by ytd_rdr2");
     let gta4 = rebuild(&dictionary(Layout::Gta4, vec![texture("a", 4, Format::BC1_UNORM, 1)], true)).unwrap_err();
     assert_eq!(gta4.to_string(), "GTA IV texture dictionaries cannot be written yet");
 }
@@ -280,70 +280,4 @@ fn a_zero_usage_leaves_the_stored_usage_alone_unless_the_texture_is_new() {
     assert_eq!(old[0x40], 0x15);
     write_fields(Layout::Enhanced, &mut old, &tex, true).unwrap();
     assert_eq!(old[0x40], 0);
-}
-
-#[test]
-fn rdr2_edits_need_a_readable_rdr2_dictionary() {
-    let res = Resource { version: 2, system: Vec::new(), graphics: Vec::new() };
-    let mut dict = sample(Layout::Rdr2);
-    dict.errors.push("texture #0: broken".into());
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[]));
-    assert!(err.starts_with("dictionary has unreadable textures"), "{err}");
-    let err = rdr2_error(apply_rdr2(&res, &sample(Layout::Legacy), &[]));
-    assert_eq!(err, "not a Red Dead Redemption 2 dictionary (version 2)");
-}
-
-fn rdr2_error(result: Result<Resource, ResourceError>) -> String {
-    match result {
-        Err(e) => e.to_string(),
-        Ok(_) => panic!("expected an error"),
-    }
-}
-
-/// An RDR2 dictionary with one 8×8 BC1 texture "sky": 2×2 blocks in an 8×8 padded grid.
-fn rdr2_resource() -> Resource {
-    let mut system = vec![0u8; 0x400];
-    let put = |s: &mut [u8], at: usize, v: &[u8]| s[at..at + v.len()].copy_from_slice(v);
-    put(&mut system, 0x30, &0x5000_0040u64.to_le_bytes());
-    put(&mut system, 0x38, &1u16.to_le_bytes());
-    put(&mut system, 0x40, &0x5000_0100u64.to_le_bytes());
-    let t = 0x100;
-    put(&mut system, t + 0x08, &64u32.to_le_bytes());
-    put(&mut system, t + 0x0C, &8u32.to_le_bytes());
-    put(&mut system, t + 0x18, &[8, 0, 8, 0, 1, 0]);
-    system[t + 0x1F] = 71;
-    system[t + 0x22] = 1;
-    put(&mut system, t + 0x28, &0x5000_0300u64.to_le_bytes());
-    put(&mut system, t + 0x38, &0x6000_0000u64.to_le_bytes());
-    put(&mut system, 0x300, b"sky\0");
-    Resource { version: 2, system, graphics: vec![0xEE; 512] }
-}
-
-#[test]
-fn rdr2_pixels_are_written_into_the_padded_layout() {
-    let res = rdr2_resource();
-    let dict = parse_rdr2(&res).unwrap();
-    assert_eq!(dict.textures[0].data.len(), 32);
-    let new = Texture { data: (1..=32).collect(), ..dict.textures[0].clone() };
-    let out = apply_rdr2(&res, &dict, &[Edit::Set(new.clone())]).unwrap();
-    assert_eq!(&out.graphics[0..16], &new.data[0..16]);
-    assert_eq!(&out.graphics[16..64], &[0xEE; 48]);
-    assert_eq!(&out.graphics[64..80], &new.data[16..32]);
-    assert_eq!(out.system, res.system);
-    assert_eq!(parse_rdr2(&out).unwrap().textures[0].data, new.data);
-}
-
-#[test]
-fn rdr2_edits_other_than_same_shape_replacements_are_refused() {
-    let res = rdr2_resource();
-    let dict = parse_rdr2(&res).unwrap();
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[Edit::Remove("sky".into())]));
-    assert_eq!(err, "sky: removing textures from RDR2 dictionaries is not supported yet");
-    let other = Texture { name: "cloud".into(), ..dict.textures[0].clone() };
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[Edit::Set(other)]));
-    assert_eq!(err, "cloud: adding textures to RDR2 dictionaries is not supported yet");
-    let bigger = texture("SKY", 16, Format::BC1_UNORM, 1);
-    let err = rdr2_error(apply_rdr2(&res, &dict, &[Edit::Set(bigger)]));
-    assert!(err.starts_with("SKY: RDR2 textures can only be replaced"), "{err}");
-    assert!(err.contains("(BC1 8×8, 1 levels; the new one is BC1 16×16, 1 levels)"), "{err}");
 }

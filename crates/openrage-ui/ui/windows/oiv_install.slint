@@ -1,0 +1,655 @@
+// Installing an OpenIV package (.oiv): a window of its own, so a long description and many changes
+// have room and it can be resized. What the package says and would do is decided on the Rust side
+// (oiv_install_ui.rs), which fills `OivInstallView`; this file only shows it. The window has three
+// parts: Overview (what the package is), Changes (grouped by archive) and Problems (what stops
+// it, or what to know). Above them one banner says whether it can be installed and, if not, why;
+// after installing the window shows the result in large letters.
+// All user-visible strings go through @tr() so the UI can be translated.
+
+import { ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { AccentButton, Button, Card, PillTabs, Spinner, UnlockDialog, WindowFooter, WindowHeader } from "../widgets.slint";
+
+// A row of the list of changes: an archive with how many changes it gets, or one change.
+export struct OivRow {
+    heading: bool,
+    // The archive's index (for folding it).
+    index: int,
+    open: bool,
+    // The archive (empty: files in the game folder itself) or the path inside it.
+    label: string,
+    // For a change: 0 add, 1 replace, 2 delete, 3 edit, 4 create, 5 other. Not used by archives.
+    kind: int,
+    // For an archive: how many changes it gets.
+    count: int,
+    // Technical detail of a change, shown on request.
+    detail: string,
+}
+
+// A problem that stops the installation, or a note about it.
+export struct OivProblem {
+    blocker: bool,
+    // What went wrong, see `problem-text` below.
+    kind: int,
+    // The file or archive it is about.
+    subject: string,
+    // The package tool's own words, shown on request.
+    technical: string,
+}
+
+export struct OivInstallView {
+    // 0 looking at the package, 1 installing, 2 installed, 3 failed.
+    stage: int,
+    name: string,
+    version: string,
+    author: string,
+    web: string,
+    description: string,
+    // How many changes there are, in how many archives, and of which kind (add, replace, delete, edit, create, other).
+    changes: int,
+    archives: int,
+    kinds: [int],
+    rows: [OivRow],
+    problems: [OivProblem],
+    blockers: int,
+    // Stage 2: how long it took ("1.2"). Stage 3: the reason and how much was already written.
+    seconds: string,
+    error: string,
+    kept: int,
+}
+
+// A soft box with a round badge, a headline, a line of explanation and room for a button.
+component Banner inherits Rectangle {
+    in property <color> tone: Theme.success;
+    in property <string> headline;
+    in property <string> text;
+    // 0 check, 1 warning, 2 spinner.
+    in property <int> badge;
+    // A low window: the explanation keeps to two lines (the Problems tab has all of it).
+    in property <bool> compact;
+    // The result of the installation: bigger badge and headline.
+    in property <bool> large;
+    border-radius: Theme.radius-l;
+    background: root.tone.with-alpha(Theme.dark ? 0.16 : 0.10);
+    border-width: 1px;
+    border-color: root.tone.with-alpha(0.4);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.headline + ". " + root.text;
+    HorizontalLayout {
+        padding: Theme.space-m;
+        spacing: Theme.space-m;
+        VerticalLayout {
+            alignment: start;
+            Rectangle {
+                width: root.large ? 48px : 32px;
+                height: self.width;
+                border-radius: self.width / 2;
+                background: root.tone;
+                if root.badge == 0: Image {
+                    width: root.large ? 28px : 18px;
+                    height: self.width;
+                    source: @image-url("../icons/check.svg");
+                    colorize: Theme.dark ? #101010 : #ffffff;
+                }
+                if root.badge == 1: Image {
+                    width: root.large ? 28px : 18px;
+                    height: self.width;
+                    source: @image-url("../icons/warning.svg");
+                    colorize: Theme.dark ? #101010 : #ffffff;
+                }
+                if root.badge == 2: Spinner {
+                    width: 20px;
+                    height: 20px;
+                    indeterminate: true;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.headline;
+                wrap: word-wrap;
+                font-size: root.large ? Theme.font-heading : Theme.font-title;
+                font-weight: 700;
+                color: Theme.text;
+            }
+            if root.text != "": Text {
+                text: root.text;
+                wrap: word-wrap;
+                overflow: elide;
+                height: root.compact ? min(self.preferred-height, 2.6 * Theme.font-body) : self.preferred-height;
+                color: Theme.text;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
+// A label and its value in the overview.
+component Fact inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: Theme.space-m;
+    Text {
+        width: 110px * Theme.text-scale;
+        text: root.label;
+        color: Theme.text-muted;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        wrap: word-wrap;
+        color: Theme.text;
+    }
+}
+
+// The whole window. `action` reports a click: `install`, `unlock`, `history`, `again` (back to the
+// package after a failure), `group` (fold the archive with that index) and `close`.
+export component OivInstallWindow inherits Window {
+    title: @tr("Install package") + " — OpenRAGE";
+    icon: @image-url("../logo.svg");
+    preferred-width: 900px;
+    preferred-height: 700px;
+    min-width: 560px;
+    min-height: 440px;
+    background: Theme.background;
+    default-font-size: Theme.font-body;
+
+    in-out property <int> theme-mode;
+    in property <OivInstallView> view;
+    in-out property <bool> edit-mode;
+    // The folder the game loads changed files from (`mods`).
+    in property <string> overlay-folder: "mods";
+    // Where that folder is on disk.
+    in property <string> overlay-path;
+    in property <string> mono-font: "monospace";
+    in-out property <bool> unlock-visible;
+    // 0 overview, 1 changes, 2 problems.
+    in-out property <int> tab;
+    // Shows the tool's own wording and the details of each change.
+    in-out property <bool> technical;
+    callback action(string, int);
+    callback set-edit-mode(bool);
+
+    changed theme-mode => { root.apply-theme(); }
+    init => {
+        root.apply-theme();
+        scope.focus();
+    }
+
+    function apply-theme() {
+        Palette.color-scheme = root.theme-mode == 1 ? ColorScheme.light : root.theme-mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+
+    property <bool> blocked: root.view.blockers > 0;
+    // A low window: the header and the banner give up some of their words.
+    property <bool> compact: root.height < 600px;
+    property <string> heading: (root.view.name != "" ? root.view.name : @tr("Package")) + (root.view.version != "" ? " " + root.view.version : "");
+    property <int> notes: root.view.problems.length - root.view.blockers;
+
+    // What a problem means, in words for people who have never seen an OIV script.
+    function problem-text(p: OivProblem) -> string {
+        p.kind == 1 ? @tr("The package is damaged: it lacks the file “{}” it wants to install.", p.subject)
+        : p.kind == 2 ? @tr("The package is for another game: {} archives are not supported here.", p.subject)
+        : p.kind == 3 ? @tr("The archive “{}” does not exist in your game. The package is probably made for another version of it.", p.subject)
+        : p.kind == 4 ? @tr("The text file “{}” does not exist in your game, so the package cannot change it.", p.subject)
+        : p.kind == 5 ? @tr("The file “{}” does not exist in your game, so the package cannot change it.", p.subject)
+        : p.kind == 6 ? @tr("A change in “{}” does not fit your game files: the place it wants to edit is not there. The package is probably made for another version of the game.", p.subject)
+        : p.kind == 7 ? @tr("The file “{}” does not exist in your game, so the package cannot change it.", p.subject)
+        : p.kind == 10 ? @tr("“{}” is not compacted. That only saves disk space and is skipped.", p.subject)
+        : p.kind == 11 ? @tr("“{}” does not exist, so there is nothing to delete.", p.subject)
+        : p.kind == 12 ? @tr("“{}” would be deleted from the game, which OpenRAGE never does. That step is skipped.", p.subject)
+        : p.technical
+    }
+
+    function kind-name(kind: int) -> string {
+        kind == 0 ? @tr("Add") : kind == 1 ? @tr("Replace") : kind == 2 ? @tr("Delete")
+            : kind == 3 ? @tr("Edit") : kind == 4 ? @tr("Create") : @tr("Other")
+    }
+
+    function kind-colour(kind: int) -> color {
+        kind == 0 || kind == 4 ? Theme.success : kind == 2 ? Theme.danger : kind == 1 || kind == 3 ? Theme.accent : Theme.text-muted
+    }
+
+    // The kinds of change as a sentence: “4 added · 2 replaced”.
+    function kinds-text() -> string {
+        (root.view.kinds[0] > 0 ? @tr("{} added", root.view.kinds[0]) + "   " : "")
+        + (root.view.kinds[1] > 0 ? @tr("{} replaced", root.view.kinds[1]) + "   " : "")
+        + (root.view.kinds[2] > 0 ? @tr("{} deleted", root.view.kinds[2]) + "   " : "")
+        + (root.view.kinds[3] > 0 ? @tr("{} edited", root.view.kinds[3]) + "   " : "")
+        + (root.view.kinds[4] > 0 ? @tr("{} created", root.view.kinds[4]) + "   " : "")
+        + (root.view.kinds[5] > 0 ? @tr("{} other", root.view.kinds[5]) : "")
+    }
+
+    // The first thing that stops the installation, and how many more there are.
+    function first-blocker() -> string {
+        root.problem-text(root.view.problems[0])
+    }
+
+    scope := FocusScope {
+        KeyBinding {
+            keys: @keys(Escape);
+            enabled: root.view.stage != 1;
+            activated => { root.action("close", 0); }
+        }
+        // Placed explicitly: the window does not take its size from this layout, so `compact` can depend on it.
+        VerticalLayout {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            if !root.compact: WindowHeader {
+                title: root.heading;
+                subtitle: root.view.author != "" ? @tr("by {}", root.view.author) : @tr("Unknown author");
+                icon: @image-url("../icons/package.svg");
+            }
+            // In a low window the header shrinks to one line to leave room for the content.
+            if root.compact: HorizontalLayout {
+                padding: Theme.space-m;
+                padding-left: Theme.space-xl;
+                padding-right: Theme.space-xl;
+                spacing: Theme.space-s;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.heading;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    overflow: elide;
+                    color: Theme.text;
+                }
+                Text {
+                    text: root.view.author != "" ? @tr("by {}", root.view.author) : "";
+                    vertical-alignment: center;
+                    overflow: elide;
+                    color: Theme.text-muted;
+                }
+            }
+
+            // 0, 1: the package and what it would do.
+            if root.view.stage < 2: VerticalLayout {
+                vertical-stretch: 1;
+                padding-left: Theme.space-xl;
+                padding-right: Theme.space-xl;
+                spacing: Theme.space-m;
+                if root.view.stage == 1: Banner {
+                    tone: Theme.accent;
+                    badge: 2;
+                    headline: @tr("Installing…");
+                    text: @tr("Please wait, this can take a while. Do not close OpenRAGE.");
+                }
+                if root.view.stage == 0 && !root.blocked: Banner {
+                    tone: root.notes > 0 ? Theme.warning : Theme.success;
+                    badge: root.notes > 0 ? 1 : 0;
+                    headline: root.edit-mode
+                        ? @tr("Ready to install")
+                        : @tr("Ready — but editing is locked");
+                    text: root.compact && root.notes == 0 && root.edit-mode ? ""
+                        : root.edit-mode
+                        ? @tr("{} changes in {} archives go into the {} folder. Your game files stay as they are, and History can undo everything.", root.view.changes, root.view.archives, root.overlay-folder)
+                        : @tr("Unlock editing to install it. {} changes would go into the {} folder.", root.view.changes, root.overlay-folder);
+                    if !root.edit-mode: Button {
+                        text: @tr("Unlock editing…");
+                        icon: @image-url("../icons/unlock.svg");
+                        colorize-icon: true;
+                        clicked => { root.unlock-visible = true; }
+                    }
+                    if root.edit-mode && root.notes > 0: Button {
+                        text: @tr("Notes ({})", root.notes);
+                        clicked => { root.tab = 2; }
+                    }
+                }
+                if root.view.stage == 0 && root.blocked: Banner {
+                    tone: Theme.danger;
+                    badge: 1;
+                    compact: root.compact;
+                    headline: @tr("This package cannot be installed");
+                    text: root.first-blocker() + (root.view.blockers > 1 ? "  " + @tr("(and {} more problems)", root.view.blockers - 1) : "");
+                    Button {
+                        text: @tr("Show problems");
+                        clicked => { root.tab = 2; }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    PillTabs {
+                        max-width: 560px;
+                        tabs: [@tr("Overview"), @tr("Changes ({})", root.view.changes), @tr("Problems ({})", root.view.problems.length)];
+                        hidden: [false, false, root.view.problems.length == 0];
+                        current: root.tab;
+                        chosen(i) => { root.tab = i; }
+                    }
+                }
+
+                // Overview
+                if root.tab == 0 || (root.tab == 2 && root.view.problems.length == 0): ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        width: parent.visible-width - 12px;
+                        alignment: start;
+                        spacing: Theme.space-m;
+                        padding-bottom: Theme.space-m;
+                        Card {
+                            VerticalLayout {
+                                padding: Theme.space-l;
+                                spacing: Theme.space-s;
+                                Fact {
+                                    label: @tr("Changes");
+                                    value: @tr("{} in {} archives", root.view.changes, root.view.archives);
+                                }
+                                Fact {
+                                    label: @tr("Kinds");
+                                    value: root.kinds-text();
+                                }
+                                Fact {
+                                    label: @tr("Goes into");
+                                    value: @tr("The {} folder in your game folder. The game loads it instead of the original files.", root.overlay-folder);
+                                }
+                                Fact {
+                                    label: @tr("Undo");
+                                    value: @tr("History → Uninstall removes everything this package changed.");
+                                }
+                                if root.view.version != "": Fact {
+                                    label: @tr("Version");
+                                    value: root.view.version;
+                                }
+                                if root.view.web != "": Fact {
+                                    label: @tr("Website");
+                                    value: root.view.web;
+                                }
+                            }
+                        }
+                        Text {
+                            text: @tr("About this package");
+                            font-weight: 600;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: root.view.description != "" ? root.view.description : @tr("The author gave no description.");
+                            wrap: word-wrap;
+                            color: root.view.description != "" ? Theme.text : Theme.text-faint;
+                        }
+                    }
+                }
+
+                // Changes
+                if root.tab == 1: VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: Theme.space-s;
+                    HorizontalLayout {
+                        spacing: Theme.space-m;
+                        Text {
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            text: @tr("Written to the {} folder. Click an archive to fold it.", root.overlay-folder);
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        Button {
+                            text: root.technical ? @tr("Hide technical details") : @tr("Show technical details");
+                            clicked => { root.technical = !root.technical; }
+                        }
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 60px;
+                        background: Theme.card;
+                        border-radius: Theme.radius-l;
+                        border-width: 1px;
+                        border-color: Theme.card-outline;
+                        clip: true;
+                        ListView {
+                            for r in root.view.rows: Rectangle {
+                                height: Theme.row-height + (r.heading ? 4px : 0px);
+                                background: r.heading ? Theme.stripe : transparent;
+                                if r.heading: HorizontalLayout {
+                                    padding-left: Theme.space-s;
+                                    padding-right: Theme.space-m;
+                                    spacing: Theme.space-xs;
+                                    Image {
+                                        y: (parent.height - self.height) / 2;
+                                        width: 14px;
+                                        height: 14px;
+                                        source: r.open ? @image-url("../icons/chevron-down.svg") : @image-url("../icons/chevron-right.svg");
+                                        colorize: Theme.text-muted;
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        text: r.label != "" ? r.label : @tr("Game folder");
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        color: Theme.text;
+                                    }
+                                    Text {
+                                        vertical-alignment: center;
+                                        text: @tr("{} changes", r.count);
+                                        color: Theme.text-muted;
+                                    }
+                                }
+                                if r.heading: TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.action("group", r.index); }
+                                }
+                                if !r.heading: HorizontalLayout {
+                                    padding-left: Theme.space-xl + Theme.space-s;
+                                    padding-right: Theme.space-m;
+                                    spacing: Theme.space-m;
+                                    Text {
+                                        width: 70px * Theme.text-scale;
+                                        vertical-alignment: center;
+                                        text: root.kind-name(r.kind);
+                                        font-weight: 600;
+                                        color: root.kind-colour(r.kind);
+                                    }
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        text: r.label;
+                                        overflow: elide;
+                                        font-family: root.mono-font;
+                                        font-size: Theme.font-small;
+                                        color: Theme.text;
+                                    }
+                                    if root.technical && r.detail != "": Text {
+                                        vertical-alignment: center;
+                                        text: r.detail;
+                                        overflow: elide;
+                                        max-width: root.width * 0.4;
+                                        font-size: Theme.font-small;
+                                        color: Theme.text-muted;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Problems
+                if root.tab == 2 && root.view.problems.length > 0: VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: Theme.space-s;
+                    HorizontalLayout {
+                        spacing: Theme.space-m;
+                        Text {
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            text: root.blocked
+                                ? @tr("These problems stop the installation. Nothing is changed while they exist.")
+                                : @tr("These notes do not stop the installation.");
+                            wrap: word-wrap;
+                            color: Theme.text-muted;
+                        }
+                        Button {
+                            text: root.technical ? @tr("Hide technical details") : @tr("Show technical details");
+                            clicked => { root.technical = !root.technical; }
+                        }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        min-height: 60px;
+                        content-width: self.visible-width;
+                        VerticalLayout {
+                            width: parent.visible-width - 12px;
+                            alignment: start;
+                            spacing: Theme.space-s;
+                            padding-bottom: Theme.space-m;
+                            for p in root.view.problems: Rectangle {
+                                border-radius: Theme.radius-m;
+                                background: (p.blocker ? Theme.danger : Theme.warning).with-alpha(Theme.dark ? 0.14 : 0.10);
+                                border-width: 1px;
+                                border-color: (p.blocker ? Theme.danger : Theme.warning).with-alpha(0.3);
+                                HorizontalLayout {
+                                    padding: Theme.space-m;
+                                    spacing: Theme.space-m;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        Image {
+                                            width: 18px;
+                                            height: 18px;
+                                            source: @image-url("../icons/warning.svg");
+                                            colorize: p.blocker ? Theme.danger : Theme.warning;
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Theme.space-xs;
+                                        Text {
+                                            text: root.problem-text(p);
+                                            wrap: word-wrap;
+                                            color: Theme.text;
+                                        }
+                                        if root.technical && p.technical != "": Text {
+                                            text: p.technical;
+                                            wrap: word-wrap;
+                                            font-family: root.mono-font;
+                                            font-size: Theme.font-small;
+                                            color: Theme.text-muted;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2, 3: the result.
+            if root.view.stage >= 2: ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    width: parent.visible-width;
+                    alignment: start;
+                    padding: Theme.space-xl;
+                    padding-top: Theme.space-m;
+                    spacing: Theme.space-l;
+                    if root.view.stage == 2: Banner {
+                        tone: Theme.success;
+                        badge: 0;
+                        large: true;
+                        headline: @tr("Installed “{}”", root.view.name + (root.view.version != "" ? " " + root.view.version : ""));
+                        text: root.view.seconds != ""
+                            ? @tr("{} changes in {} archives were written in {} seconds.", root.view.changes, root.view.archives, root.view.seconds)
+                            : @tr("{} changes in {} archives were written.", root.view.changes, root.view.archives);
+                    }
+                    if root.view.stage == 3: Banner {
+                        tone: Theme.danger;
+                        badge: 1;
+                        large: true;
+                        headline: @tr("Installation failed");
+                        text: root.view.kept == 0
+                            ? @tr("Nothing was changed: your game is as it was before.")
+                            : @tr("{} changes were already written before the error. Undo them in History → Uninstall.", root.view.kept);
+                    }
+                    if root.view.stage == 2: Card {
+                        VerticalLayout {
+                            padding: Theme.space-l;
+                            spacing: Theme.space-m;
+                            Fact {
+                                label: @tr("Where");
+                                value: @tr("In {}. The game loads these files instead of the originals.", root.overlay-path != "" ? root.overlay-path : root.overlay-folder);
+                            }
+                            Fact {
+                                label: @tr("What now?");
+                                value: @tr("Start the game. If something is wrong, open History and uninstall “{}”.", root.view.name + (root.view.version != "" ? " " + root.view.version : ""));
+                            }
+                        }
+                    }
+                    if root.view.stage == 3: Card {
+                        VerticalLayout {
+                            padding: Theme.space-l;
+                            spacing: Theme.space-s;
+                            Text {
+                                text: @tr("Reason");
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.view.error;
+                                wrap: word-wrap;
+                                font-family: root.mono-font;
+                                font-size: Theme.font-small;
+                                color: Theme.text;
+                            }
+                        }
+                    }
+                }
+            }
+
+            WindowFooter {
+                if root.view.stage == 1: Text {
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                    text: @tr("Installing…");
+                    color: Theme.text-muted;
+                }
+                if root.view.stage != 1: Rectangle {
+                    horizontal-stretch: 1;
+                }
+                if root.view.stage == 0: Button {
+                    text: @tr("Cancel");
+                    clicked => { root.action("close", 0); }
+                }
+                if root.view.stage == 0: install-button := AccentButton {
+                    text: @tr("Install");
+                    enabled: !root.blocked && root.edit-mode;
+                    clicked => { root.action("install", 0); }
+                }
+                if root.view.stage == 2: Button {
+                    text: @tr("Open History");
+                    clicked => { root.action("history", 0); }
+                }
+                if root.view.stage == 2: AccentButton {
+                    text: @tr("Close");
+                    clicked => { root.action("close", 0); }
+                }
+                if root.view.stage == 3: Button {
+                    text: @tr("Back to the package");
+                    clicked => { root.action("again", 0); }
+                }
+                if root.view.stage == 3: AccentButton {
+                    text: @tr("Close");
+                    clicked => { root.action("close", 0); }
+                }
+            }
+        }
+    }
+    if root.unlock-visible: UnlockDialog {
+        folder: root.overlay-folder;
+        width: root.width;
+        height: root.height;
+        confirm => {
+            root.unlock-visible = false;
+            root.set-edit-mode(true);
+        }
+        cancel => { root.unlock-visible = false; }
+    }
+}

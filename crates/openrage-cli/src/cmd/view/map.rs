@@ -74,7 +74,7 @@ fn load_map_scene(
     started: Instant,
 ) -> Result<Option<openrage_app::world::MapScene>> {
     use openrage_app::world;
-    if openrage_app::detect::is_gta6_dir(game_dir) {
+    if openrage_app::detect::game_of(game_dir, &["gta6"]) == Some(openrage_app::batch::Game::Gta6) {
         return gta6_map_scene(game_dir, path, check).map(Some);
     }
     let w = world::load(game_dir, keys.clone())?;

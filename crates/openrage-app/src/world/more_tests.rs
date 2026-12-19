@@ -145,20 +145,146 @@ fn a_map_without_entities_or_with_damaged_xml_has_none() {
 fn room() -> World {
     let mut world = World::default();
     let object = InteriorObject { archetype: "wall".into(), position: [1.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] };
-    world.archetypes.insert("int_room".into(), Archetype { textures: None, drawables: None, interior: vec![object] });
+    world.archetypes.insert(
+        "int_room".into(),
+        Archetype { textures: None, drawables: None, shadow_proxy: false, interior: vec![object] },
+    );
     world
 }
 
+/// The instance of an interior `name` at `at`, turned by `q` (z and w) about the upright axis.
+fn instance(name: &str, at: [f32; 3], q: [f32; 2]) -> String {
+    format!(
+        "<Item type=\"CMloInstanceDef\"><archetypeName>{name}</archetypeName><lodLevel>LODTYPES_DEPTH_HD</lodLevel>\
+         <position x=\"{}\" y=\"{}\" z=\"{}\" /><rotation x=\"0\" y=\"0\" z=\"{}\" w=\"{}\" /></Item>",
+        at[0], at[1], at[2], q[0], q[1]
+    )
+}
+
+/// A quarter turn to the left about the upright axis (z and w).
+const QUARTER: [f32; 2] = [std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2];
+
 #[test]
 fn interior_objects_turn_with_their_instance() {
-    let item = "<Item type=\"CMloInstanceDef\"><archetypeName>int_room</archetypeName>\
-        <lodLevel>LODTYPES_DEPTH_HD</lodLevel><position x=\"10\" y=\"20\" z=\"30\" />\
-        <rotation x=\"0\" y=\"0\" z=\"0.70710677\" w=\"0.70710677\" /></Item>";
-    let all = map_entities(&room(), &map(&[item.to_owned()]));
+    let all = map_entities(&room(), &map(&[instance("int_room", [10.0, 20.0, 30.0], QUARTER)]));
     assert_eq!(all.len(), 1);
     assert!(all[0].in_interior && all[0].high_detail);
     let t = all[0].placed.transform;
-    assert!(near(t[12], 10.0) && near(t[13], 19.0) && near(t[14], 30.0), "{t:?}");
+    // An instance is turned as its rotation says, not the other way round as entities are.
+    assert!(near(t[12], 10.0) && near(t[13], 21.0) && near(t[14], 30.0), "{t:?}");
+    assert!(near(t[0], 0.0) && near(t[1], 1.0), "{t:?}");
+}
+
+#[test]
+fn an_object_inside_a_turned_interior_has_its_own_rotation_inverted() {
+    let mut world = room();
+    world.archetypes.get_mut("int_room").unwrap().interior[0].rotation = [0.0, 0.0, QUARTER[0], QUARTER[1]];
+    let t = map_entities(&world, &map(&[instance("int_room", [0.0; 3], QUARTER)]))[0].placed.transform;
+    assert!(near(t[0], 1.0) && near(t[5], 1.0), "the two quarter turns undo each other: {t:?}");
+}
+
+#[test]
+fn pieces_of_a_tunnel_meet_at_their_ends() {
+    // A bend from its place (0, 0) to its other end at (2, 3), and a straight piece of 5 going on to the left.
+    let end = |position| InteriorObject { archetype: "end".into(), position, rotation: [0.0, 0.0, 0.0, 1.0] };
+    let mut world = World::default();
+    for (name, to) in [("bend", [2.0, 3.0, 0.0]), ("straight", [0.0, 5.0, 0.0])] {
+        world
+            .archetypes
+            .insert(name.into(), Archetype { interior: vec![end([0.0; 3]), end(to)], ..Archetype::default() });
+    }
+    // Turned a quarter to the left the bend ends at (-3, 2): there the next piece starts.
+    let items = [instance("bend", [0.0; 3], QUARTER), instance("straight", [-3.0, 2.0, 0.0], QUARTER)];
+    let at: Vec<[f32; 2]> =
+        map_entities(&world, &map(&items)).iter().map(|e| [e.placed.transform[12], e.placed.transform[13]]).collect();
+    assert!((0..2).all(|k| near(at[1][k], at[2][k])), "{at:?}");
+    assert!(near(at[3][0], -8.0) && near(at[3][1], 2.0), "{at:?}");
+}
+
+/// The flags of an entity as a map file writes them.
+fn flags(bits: &[u32]) -> String {
+    format!("<flags value=\"{}\" />", bits.iter().fold(0u32, |all, bit| all | 1 << bit))
+}
+
+/// What is there only for shadows, reflections, those in water and the mirror, and what is seen as itself:
+/// the bits of their flags.
+const HELPERS: [&[u32]; 5] = [&[19, 20, 23, 24], &[19, 20, 25], &[27], &[19, 20, 29], &[22, 27, 29]];
+const SEEN: [&[u32]; 5] = [&[], &[19, 20], &[22, 24, 26, 28], &[19, 20, 24, 29], &[0, 1, 6]];
+
+#[test]
+fn copies_made_for_shadows_reflections_and_mirrors_are_not_placed() {
+    for (bits, seen) in HELPERS.iter().map(|b| (b, 0)).chain(SEEN.iter().map(|b| (b, 1))) {
+        for lod in ["LODTYPES_DEPTH_ORPHANHD", "LODTYPES_DEPTH_LOD"] {
+            let all = map_entities(&World::default(), &map(&[entity(&flags(bits), "wall", lod)]));
+            assert_eq!(all.len(), seen, "bits {bits:?} at {lod}");
+        }
+    }
+}
+
+#[test]
+fn a_copy_left_out_keeps_its_number_among_the_entities() {
+    let items = [entity(&flags(&[25]), "copy", "LODTYPES_DEPTH_LOD"), entity("", "wall", "LODTYPES_DEPTH_LOD")];
+    let (entities, links) = map_file(&World::default(), &map(&items));
+    assert_eq!((entities.len(), entities[0].index, links.entities.len()), (1, 1, 2));
+}
+
+#[test]
+fn interiors_hold_no_copies_made_for_reflections() {
+    let object = |name: &str, bits: &[u32]| entity(&flags(bits), name, "LODTYPES_DEPTH_ORPHANHD");
+    let xml = types(&format!(
+        "<Item type=\"CMloArchetypeDef\"><name>tunnel</name><entities>{}{}{}</entities>\
+         <entitySets><Item><entities>{}</entities></Item></entitySets></Item>",
+        object("tunnel_shell", &[19, 20]),
+        object("tunnel_reflect", &[19, 20, 25]),
+        object("barber_shell", &[19, 20, 24, 29]),
+        object("tunnel_shadowbox", &[23, 24]),
+    ));
+    let a = read_ytyp(&xml);
+    let inside: Vec<&str> = a[0].1.interior.iter().map(|o| o.archetype.as_str()).collect();
+    assert_eq!(inside, ["tunnel_shell", "barber_shell"]);
+}
+
+/// Archetypes as a file writes them: a hull marked as a shadow proxy, and a wall with every other flag.
+fn hull_and_wall() -> World {
+    let archetype = |name: &str, flags: u32| {
+        format!("<Item type=\"CBaseArchetypeDef\"><flags value=\"{flags}\" /><name>{name}</name></Item>")
+    };
+    let list = archetype("hull", 1 << 11 | 1 << 29) + &archetype("wall", !(1 << 11));
+    World { archetypes: read_ytyp(&types(&list)).into_iter().collect(), ..World::default() }
+}
+
+#[test]
+fn hulls_that_only_cast_shadows_are_not_placed() {
+    let mut world = hull_and_wall();
+    let object =
+        |name: &str| InteriorObject { archetype: name.into(), position: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+    world
+        .archetypes
+        .insert("tunnel".into(), Archetype { interior: vec![object("hull"), object("wall")], ..Archetype::default() });
+    // On the map as inside an interior, though nothing in the entities tells them apart.
+    let items = [
+        entity("", "hull", "LODTYPES_DEPTH_HD"),
+        entity("", "wall", "LODTYPES_DEPTH_HD"),
+        instance("tunnel", [5.0; 3], QUARTER),
+    ];
+    let all = map_entities(&world, &map(&items));
+    let names: Vec<(&str, bool)> = all.iter().map(|e| (e.placed.archetype.as_str(), e.in_interior)).collect();
+    assert_eq!(names, [("wall", false), ("wall", true)]);
+}
+
+#[test]
+fn the_cache_keeps_which_archetypes_are_shadow_hulls() {
+    let read = read_cache(&cache_text(&hull_and_wall(), None), Some(None)).unwrap();
+    assert!(read.archetypes["hull"].shadow_proxy && !read.archetypes["wall"].shadow_proxy);
+}
+
+#[test]
+fn flags_written_as_a_negative_number_are_read_too() {
+    let all = map_entities(
+        &World::default(),
+        &map(&[entity("<flags value=\"-1\" />", "a", "LODTYPES_DEPTH_HD"), entity("<flags value=\"?\" />", "b", "")]),
+    );
+    assert_eq!(all.iter().map(|e| e.placed.archetype.as_str()).collect::<Vec<_>>(), ["b"]);
 }
 
 #[test]
@@ -213,8 +339,8 @@ fn cache_lines_hold_space_separated_numbers() {
 
 #[test]
 fn the_cache_header_names_the_format_and_the_index_state() {
-    assert_eq!(cache_header(Some(1234)), "openrage-world 6\t1234");
-    assert_eq!(cache_header(None), "openrage-world 6\t0");
+    assert_eq!(cache_header(Some(1234)), "openrage-world 8\t1234");
+    assert_eq!(cache_header(None), "openrage-world 8\t0");
 }
 
 fn model_with_triangle() -> LoadedModel {
@@ -305,4 +431,48 @@ fn lists_of_instances_place_their_model_once_for_each() {
     assert_eq!((m[..4].to_vec(), m[4..8].to_vec()), (vec![0.0, 2.0, 0.0, 0.0], vec![-2.0, 0.0, 0.0, 0.0]));
     assert_eq!(m[12..], [10.0, 20.0, 30.0, 1.0]);
     assert_eq!(trees[1].placed.transform[12..15], [12.0, 22.0, 32.0]);
+}
+
+/// An index of its own in memory: each test's, whatever the others do.
+fn index_in_memory() -> rage_index::Index {
+    rage_index::Index::open(Path::new(":memory:")).unwrap()
+}
+
+/// Indexes a folder of this crate's source as the game's: its files are loose
+/// files, named by their stems.
+fn update(index: &mut rage_index::Index, folder: &str) {
+    let game = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(folder);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    index.update(&game, None, &cancel, &mut |_| {}).unwrap();
+}
+
+#[test]
+fn a_world_read_while_the_index_is_first_built_is_not_cached() {
+    let mut index = index_in_memory();
+    // Opened, but its first update has not run to its end.
+    assert_eq!(index_state_of(&index), IndexState::Building);
+    assert_eq!(IndexState::Building.cache_stamp(), None);
+    update(&mut index, "world");
+    let IndexState::Built(changed) = index_state_of(&index) else { panic!("the index is built") };
+    assert!(changed.is_some());
+    assert_eq!(IndexState::Built(changed).cache_stamp(), Some(changed));
+    // Without an index the world is cached as one of no index, which a built one replaces.
+    assert_eq!(IndexState::Missing.cache_stamp(), Some(None));
+    // Built while the world was read: the world has the names of before.
+    assert_eq!(IndexState::Building.stamp_until(IndexState::Built(changed)), None);
+    assert_eq!(IndexState::Built(Some(1)).stamp_until(IndexState::Built(Some(2))), None);
+    assert_eq!(IndexState::Built(changed).stamp_until(IndexState::Built(changed)), Some(changed));
+}
+
+#[test]
+fn the_names_of_the_index_are_read_again_as_it_grows_even_when_others_are_known() {
+    // The only test that makes names known from an index: they would share its key.
+    let mut index = index_in_memory();
+    rage_formats::names::register(["zz_openrage_known_elsewhere"]);
+    register_names_from(&index);
+    // It grows (here: a whole update), and its names are read again.
+    update(&mut index, "gta6");
+    register_names_from(&index);
+    let hash = rage_core::hash::joaat("skins");
+    assert_eq!(rage_formats::names::value(hash), "skins");
 }

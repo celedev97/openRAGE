@@ -67,6 +67,7 @@ pub(crate) fn open(ui: &AppWindow) {
     win.set_name(SharedString::new());
     win.set_order(DEFAULT_ORDER as i32);
     win.set_theme_mode(ui.get_theme_mode());
+    win.set_edit_mode(ui.get_edit_mode());
     win.set_overlay_folder(ui.get_overlay_folder());
     win.set_mono_font(ui.get_mono_font());
     crate::accent::apply(&win);
@@ -78,6 +79,8 @@ fn wire(win: &DlcPackWindow, ui: &AppWindow) {
     let main = ui.as_weak();
     win.on_action(move |what, value| with_ui(&main, |ui| action(ui, &what, value)));
     win.on_name_edited(move |text| name_edited(&text));
+    let main = ui.as_weak();
+    win.on_set_edit_mode(move |on| with_ui(&main, |ui| ui.set_edit_mode(on)));
     win.on_details_edited(move |field, text| details_edited(&field, &text));
     // Closing the window cancels, unless the pack is being created.
     win.window().on_close_requested(|| {
@@ -93,6 +96,13 @@ fn close() {
     WIZARD.with(|w| *w.borrow_mut() = None);
     if let Some(win) = window() {
         let _ = win.hide();
+    }
+}
+
+/// The window follows the main window's edit mode.
+pub(crate) fn set_edit_mode(on: bool) {
+    if let Some(win) = window() {
+        win.set_edit_mode(on);
     }
 }
 

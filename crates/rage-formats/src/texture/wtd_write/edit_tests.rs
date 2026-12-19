@@ -248,3 +248,27 @@ fn an_in_place_edit_keeps_the_flags_and_both_memories_the_same_size() {
     assert_eq!(res2.system, res.system);
     assert_eq!(back.textures[0].data, vec![0x42; 8]);
 }
+
+/// Pixel data across two pages is torn apart when the game loads it (the pages go to places of their own).
+#[test]
+fn no_texture_crosses_a_page_after_an_edit() {
+    let (res, kind, flags, dict) = open(&build(&[tex("a"), tex("b")], &OPEN));
+    let sizes = [64, 128, 64, 256, 32, 128, 256, 16, 64, 128];
+    let edits: Vec<Edit> = sizes
+        .iter()
+        .enumerate()
+        .map(|(i, &size)| Edit::Set(texture(&format!("t{i}"), size, Format::BC1_UNORM, i as u8)))
+        .collect();
+    let in_pages = |file: &[u8]| {
+        let (_, _, flags, back) = open(file);
+        let pages = rage_resource::rsc5::Pages::graphics(flags);
+        assert!(pages.number() > 1);
+        for (t, s) in back.textures.iter().zip(&back.stored) {
+            let at = (s.data_ptr - 0x6000_0000) as usize;
+            assert!(pages.contain(at..at + t.data.len()), "{} crosses a page of {pages:?}", t.name);
+        }
+        assert_eq!(back.textures.len(), 12);
+    };
+    in_pages(&apply(&res, kind, flags, &dict, &edits).unwrap().file);
+    in_pages(&apply_embedded(&res, kind, flags, Resource::ROOT, &[], &dict, &edits).unwrap().file);
+}

@@ -4,7 +4,7 @@ use crate::*;
 
 mod texture_edit;
 
-/// Exports the selected texture, or all textures of the open dictionary, as DDS or PNG.
+/// Exports the selected textures, or all textures of the open dictionary, as DDS or PNG.
 pub(crate) fn export_textures(ui: &AppWindow, png: bool) {
     let Some((dict, selected, dict_name)) = with_app(|a| {
         let l = a.listing.as_ref()?;
@@ -16,11 +16,15 @@ pub(crate) fn export_textures(ui: &AppWindow, png: bool) {
     };
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let title = if png { "Save PNG to folder" } else { "Export DDS to folder" };
-        let Some(out) = rfd::FileDialog::new().set_title(title).pick_folder() else { return };
+        let Some(out) = rfd::FileDialog::new().set_title(export_title(png)).pick_folder() else { return };
         let msg = write_textures(&dict, (!selected.is_empty()).then_some(selected.as_slice()), &out, &dict_name, png);
         let _ = weak.upgrade_in_event_loop(move |ui| ui.set_status(msg.into()));
     });
+}
+
+/// The title of the folder dialog for exporting textures.
+pub(crate) fn export_title(png: bool) -> &'static str {
+    if png { "Export textures to PNG" } else { "Export textures to DDS" }
 }
 
 /// Writes textures of a dictionary into `out` as DDS or PNG files and says how that went. Without `picked`,
@@ -275,6 +279,7 @@ pub(crate) fn run_archive_ops_to(
     let place = if matches!(dest, install::Dest::Game { .. }) { "game" } else { write_folder() };
     set_busy(ui, true, format!("Writing into the {place} folder…"));
     copy_notice::show(ui, copy_notice::first_copies(&game_dir, ops.iter().map(|(v, _)| v.as_str()), dest));
+    let sounds = ops.iter().any(|(vpath, _)| browser::is_audio(vpath));
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let started = Instant::now();
@@ -284,6 +289,9 @@ pub(crate) fn run_archive_ops_to(
             match result {
                 Ok(applied) => {
                     show_applied(&ui, &current, select.as_deref());
+                    if sounds {
+                        sound_window::reload();
+                    }
                     ui.set_status(applied_message(&description, started, applied.created).into());
                 }
                 Err(e) => show_error(&ui, format!("{description} failed: {e:#}")),
@@ -317,7 +325,7 @@ fn apply_grouped(
 }
 
 /// After a change: the folder again with the mods overlay on, and `select` selected if it is there.
-fn show_applied(ui: &AppWindow, current: &str, select: Option<&str>) {
+pub(crate) fn show_applied(ui: &AppWindow, current: &str, select: Option<&str>) {
     with_app(|a| a.overlay = true);
     ui.set_mods_available(true);
     ui.set_mods_overlay(true);
@@ -346,6 +354,9 @@ pub(crate) fn archive_import(ui: &AppWindow, dropped: Option<Vec<PathBuf>>) {
     if dropped.is_none() && disk_edit::active() {
         return disk_edit::import(ui);
     }
+    if dropped.is_none() && audio_replace_ui::active() {
+        return audio_replace_ui::import(ui);
+    }
     let Some(dir) = with_app(|a| {
         let l = a.listing.as_ref()?;
         matches!(l.location, Location::Archive(..) | Location::Gta4(..) | Location::Rpf8(..)).then(|| l.vpath.clone())
@@ -353,15 +364,25 @@ pub(crate) fn archive_import(ui: &AppWindow, dropped: Option<Vec<PathBuf>>) {
         ui.set_status("Open a folder inside an archive to import files.".into());
         return;
     };
+    if let Some(files) = dropped {
+        return import_files(ui, dir, files);
+    }
     let weak = ui.as_weak();
     std::thread::spawn(move || {
-        let files = match dropped {
-            Some(f) => f,
-            None => match rfd::FileDialog::new().set_title("Import files into the archive").pick_files() {
-                Some(f) => f,
-                None => return,
-            },
-        };
+        let picked = rfd::FileDialog::new().set_title("Import files into the archive").pick_files();
+        let Some(files) = picked else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| import_files(&ui, dir, files));
+    });
+}
+
+/// Imports `files` into the archive folder `dir`; audio for a container is converted instead (see
+/// [`audio_replace_ui`]).
+fn import_files(ui: &AppWindow, dir: String, files: Vec<PathBuf>) {
+    if audio_replace_ui::dropped(ui, &drop_ui::collect(&files).files) {
+        return;
+    }
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
         let mut ops = Vec::new();
         let mut problems = Vec::new();
         for f in files.iter().filter(|f| f.is_file()) {
@@ -391,10 +412,19 @@ pub(crate) fn archive_replace(ui: &AppWindow) {
     if disk_edit::active() {
         return disk_edit::replace(ui);
     }
+    if audio_replace_ui::active() {
+        return audio_replace_ui::replace_selected(ui);
+    }
     let Some((vpath, name)) = selected_entry() else { return };
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let Some(file) = rfd::FileDialog::new().set_title(format!("Replace {name}")).pick_file() else { return };
+        if audio_replace_ui::replaces_sounds(&name, &file) {
+            let _ = weak.upgrade_in_event_loop(move |ui| {
+                audio_replace_ui::replace_entry(&ui, &vpath, &name, file);
+            });
+            return;
+        }
         let result = std::fs::read(&file);
         let _ = weak.upgrade_in_event_loop(move |ui| match result {
             Ok(data) => {
@@ -407,6 +437,9 @@ pub(crate) fn archive_replace(ui: &AppWindow) {
 
 /// Deletes the marked entries (or the selected one) as one change: one journal entry, undone at once.
 pub(crate) fn archive_delete(ui: &AppWindow) {
+    if audio_replace_ui::active() {
+        return audio_replace_ui::delete_selected(ui);
+    }
     let Some((ops, description)) = delete_ops(picked_entries()) else { return };
     run_archive_ops(ui, ops, description, None);
 }
@@ -439,6 +472,7 @@ pub(crate) fn start_undo(ui: &AppWindow) {
         return;
     };
     set_busy(ui, true, "Undoing…".into());
+    ui.set_installed_notice(SharedString::new());
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let result = install::undo_last(&game_dir);
@@ -461,6 +495,7 @@ pub(crate) fn start_undo(ui: &AppWindow) {
                 }
             }
             refresh_undo(&ui);
+            sound_window::reload();
             ui.set_status(msg.into());
         });
     });

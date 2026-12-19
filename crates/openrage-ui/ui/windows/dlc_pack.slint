@@ -5,7 +5,7 @@
 
 import { ListView, Palette, SpinBox } from "std-widgets.slint";
 import { Theme } from "../theme.slint";
-import { AccentButton, Button, CheckBox, ChoiceCard, LineEdit, Spinner, StepMark, WizardPage } from "../widgets.slint";
+import { AccentButton, Button, CheckBox, ChoiceCard, LineEdit, Spinner, StepMark, UnlockDialog, WizardPage } from "../widgets.slint";
 import { PackageDetails, PackageDetailsForm } from "package_details.slint";
 
 // What the wizard shows; filled by the Rust side after every change.
@@ -69,6 +69,9 @@ export component DlcPackWindow inherits Window {
     // The folder the game loads changed files from (`mods`).
     in property <string> overlay-folder: "mods";
     in property <string> mono-font: "monospace";
+    in property <bool> edit-mode;
+    in-out property <bool> unlock-visible;
+    callback set-edit-mode(bool);
     callback name-edited(string);
     callback action(string, int);
     callback details-edited(string, string);
@@ -499,6 +502,21 @@ export component DlcPackWindow inherits Window {
             color: Theme.danger;
         }
 
+        if root.view.step == 5 && root.view.place == 0 && !root.edit-mode: HorizontalLayout {
+            spacing: Theme.space-s;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                color: Theme.text;
+                text: @tr("Creating the pack in the game needs edit mode.");
+            }
+            Button {
+                text: @tr("Unlock editing…");
+                clicked => { root.unlock-visible = true; }
+            }
+        }
+
         HorizontalLayout {
             spacing: Theme.space-s;
             Button {
@@ -525,9 +543,20 @@ export component DlcPackWindow inherits Window {
             }
             if root.view.step == 5: AccentButton {
                 text: root.view.place == 2 ? @tr("Save package…") : @tr("Create");
-                enabled: root.view.can-next && !root.view.running;
+                enabled: root.view.can-next && !root.view.running && (root.view.place != 0 || root.edit-mode);
                 clicked => { root.action("create", 0); }
             }
         }
+    }
+
+    if root.unlock-visible: UnlockDialog {
+        folder: root.overlay-folder;
+        width: root.width;
+        height: root.height;
+        confirm => {
+            root.unlock-visible = false;
+            root.set-edit-mode(true);
+        }
+        cancel => { root.unlock-visible = false; }
     }
 }

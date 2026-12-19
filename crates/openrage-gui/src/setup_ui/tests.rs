@@ -101,14 +101,14 @@ fn the_hint_of_a_folder_that_does_not_exist_says_so() {
 }
 
 #[test]
-fn the_hint_warns_that_gta6_opens_in_recovery_view() {
+fn the_hint_says_how_gta6_archives_open() {
     let dir = Scratch::new("setup-hint-gta6");
     dir.write(&format!("six/{GTA6_EXE}"), b"MZ");
     let ui = main_window();
     ui.set_setup_game_dir(dir.path().join("six").display().to_string().into());
     show_folder_hint(&ui);
     let hint = ui.get_setup_log().to_string();
-    assert!(hint.starts_with("Found GTA VI. RPF9 archives open read-only in recovery view"), "{hint}");
+    assert!(hint.starts_with("Found GTA VI. Its archives open read-only, with their folders and names"), "{hint}");
     assert!(hint.ends_with("Press Open to continue."));
 }
 

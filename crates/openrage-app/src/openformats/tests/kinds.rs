@@ -17,12 +17,6 @@ fn each_kind_has_its_openformats_extension() {
 }
 
 #[test]
-fn only_dictionaries_cannot_be_imported() {
-    assert!(Kind::Drawable.can_import() && Kind::Fragment.can_import() && Kind::Textures.can_import());
-    assert!(!Kind::Dictionary.can_import());
-}
-
-#[test]
 fn open_extensions_map_back_to_game_extensions() {
     assert_eq!(game_ext("odr"), Some("ydr"));
     assert_eq!(game_ext("OFT"), Some("yft"));

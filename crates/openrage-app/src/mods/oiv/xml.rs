@@ -252,9 +252,37 @@ fn child_indent(text: &str, node: Node<'_, '_>) -> String {
     format!("{own}{unit}")
 }
 
-/// Applies one XML command and returns the new text.
-pub fn apply(text: &str, cmd: &XmlCmd) -> Result<String> {
+/// Applies the commands in order. One that removes or replaces what is not there is skipped: packages clear away
+/// the entries of every earlier version of a mod, whichever of them was installed. Returns the new text and a
+/// note per kind of skipped command. An addition without its place is an error: the mod would lack its entry.
+pub fn apply_all(text: &str, commands: &[XmlCmd]) -> Result<(String, Vec<String>)> {
+    let mut text = text.to_owned();
+    let (mut removed, mut replaced) = (0, Vec::new());
+    for cmd in commands {
+        match apply(&text, cmd)? {
+            Some(new) => text = new,
+            None => match cmd {
+                XmlCmd::Replace { xpath, .. } => replaced.push(format!("nothing to replace at {xpath}; skipped")),
+                _ => removed += 1,
+            },
+        }
+    }
+    let mut notes = replaced;
+    if removed > 0 {
+        let entries = if removed == 1 { "entry" } else { "entries" };
+        notes.push(format!("{removed} {entries} to remove not there; nothing to do"));
+    }
+    Ok((text, notes))
+}
+
+/// Applies one XML command and returns the new text; `None` if it removes or replaces what is not there.
+fn apply(text: &str, cmd: &XmlCmd) -> Result<Option<String>> {
     let doc = Document::parse(text).context("the target file is not valid XML")?;
+    if let XmlCmd::Remove { xpath } | XmlCmd::Replace { xpath, .. } = cmd
+        && select(&doc, xpath)?.is_empty()
+    {
+        return Ok(None);
+    }
     let node = target(&doc, cmd)?;
     let out = match cmd {
         XmlCmd::Add { append, content, .. } => add(text, node, *append, content),
@@ -262,7 +290,7 @@ pub fn apply(text: &str, cmd: &XmlCmd) -> Result<String> {
         XmlCmd::Remove { .. } => remove(text, node),
     };
     Document::parse(&out).context("the edit would produce invalid XML")?;
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// The first node the command's XPath selects.
@@ -401,6 +429,11 @@ mod tests {
         );
     }
 
+    /// The text after one command, unchanged when it was skipped.
+    fn apply(text: &str, cmd: &XmlCmd) -> Result<String> {
+        apply_all(text, std::slice::from_ref(cmd)).map(|(text, _)| text)
+    }
+
     #[test]
     fn edits_keep_formatting() {
         let add = |append, content: &str, xpath: &str| {
@@ -437,7 +470,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(filled, "<A>\n  <Paths>\n    <Item>x</Item>\n  </Paths>\n</A>");
-        assert!(apply(DLCLIST, &XmlCmd::Remove { xpath: "/Nope".into() }).is_err());
+        assert_eq!(apply(DLCLIST, &XmlCmd::Remove { xpath: "/Nope".into() }).unwrap(), DLCLIST);
     }
 }
 

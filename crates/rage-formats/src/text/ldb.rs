@@ -16,7 +16,7 @@
 //! A node is `label hash (u32, padded to 8)`, pointer to the value, pointer to
 //! the next node in the same bucket. A value is 16 reserved bytes (always
 //! zero in the game's files), pointer to the UTF-8 string and its length
-//! including the terminating NUL (`u32`).
+//! including the terminating NUL (`u32`). [`ldb_write`](crate::ldb_write) writes them.
 
 use crate::gxt2::Entry;
 use rage_resource::{Resource, ResourceError};

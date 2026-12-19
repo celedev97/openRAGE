@@ -2,6 +2,7 @@
 //! the main window it can be changed and saved, which writes it into the mods
 //! folder (with undo) like every other change.
 
+use openrage_app::gta4::TextForm;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -18,8 +19,6 @@ pub const TAB_HIDDEN: char = '\u{a0}';
 
 /// `Document::converted` value of script disassemblies.
 const SCRIPT: &str = "script";
-/// `Document::converted` value of Red Dead Redemption 2 text tables.
-const RDR2_TEXT: &str = "RDR2 text table";
 /// What a GTA VI file holds, as a list.
 const LISTING: &str = "list of contents";
 /// What a plugin makes of a file, beside OpenRAGE's own view of it.
@@ -42,9 +41,12 @@ pub struct Document {
     pub converted: Option<String>,
     /// A binary text table shown as text; saving converts it back.
     pub table: Option<Kind>,
-    /// A GTA IV placement file (`.wpl`) shown as text: its original bytes.
+    /// A GTA IV file with a text form ([`TextForm`]: placements, path nodes,
+    /// navigation meshes) shown as text: its original bytes.
     /// Saving converts the text back; unchanged lines keep their bytes.
-    pub placement: Option<Vec<u8>>,
+    pub text_form: Option<Vec<u8>>,
+    /// Metadata of Red Dead Redemption 2 shown as XML: its original bytes.
+    pub metadata: Option<Vec<u8>>,
     /// Other ways to show the same file, (label, text), the first shown first;
     /// empty for one way only. The window offers a choice between them.
     pub views: Vec<(String, String)>,
@@ -77,7 +79,8 @@ impl Document {
                     locked_reason: String::new(),
                     converted: None,
                     table: None,
-                    placement: None,
+                    text_form: None,
+                    metadata: None,
                     views: Vec::new(),
                 })
             }
@@ -95,7 +98,8 @@ impl Document {
                         .into(),
                     converted: None,
                     table: None,
-                    placement: None,
+                    text_form: None,
+                    metadata: None,
                     views: Vec::new(),
                 })
             }
@@ -118,7 +122,8 @@ impl Document {
             locked_reason,
             converted: Some(format.to_owned()),
             table: None,
-            placement: None,
+            text_form: None,
+            metadata: None,
             views: Vec::new(),
         }
     }
@@ -136,7 +141,8 @@ impl Document {
             locked_reason: "Disassembled from the compiled script for reading; scripts cannot be edited here.".into(),
             converted: Some(SCRIPT.into()),
             table: None,
-            placement: None,
+            text_form: None,
+            metadata: None,
             views: Vec::new(),
         }
     }
@@ -154,7 +160,8 @@ impl Document {
             locked_reason: "A list of what the file holds, for reading; the file itself is not text.".into(),
             converted: Some(LISTING.into()),
             table: None,
-            placement: None,
+            text_form: None,
+            metadata: None,
             views: Vec::new(),
         }
     }
@@ -174,25 +181,16 @@ impl Document {
         }
     }
 
-    /// A read-only view of a Red Dead Redemption 2 text table (`.yldb`).
-    pub fn rdr2_text_table(vpath: String, text: String) -> Self {
-        let name = vpath.rsplit('/').next().unwrap_or(&vpath).to_owned();
-        // Read-only, so the indentation need not survive a round trip.
-        let text = text.replace('\t', "    ");
-        Self {
-            vpath,
-            name,
-            text,
-            crlf: false,
-            bom: false,
-            tab_mark: false,
-            locked_reason: "Red Dead Redemption 2 text tables are shown for reading; they cannot be saved back yet."
-                .into(),
-            converted: Some(RDR2_TEXT.into()),
-            table: None,
-            placement: None,
-            views: Vec::new(),
-        }
+    /// A Red Dead Redemption 2 text table (`.yldb`) as editable text.
+    pub fn rdr2_text_table(vpath: &str) -> anyhow::Result<Self> {
+        let data = crate::read_rdr2_file(vpath)?;
+        Self::from_table(vpath.to_owned(), Kind::Yldb, &data).map_err(anyhow::Error::msg)
+    }
+
+    /// Metadata of Red Dead Redemption 2 as editable XML; saving puts it back
+    /// into `original`, the file it came from.
+    pub fn rdr2_metadata(vpath: String, text: String, format: &str, original: Vec<u8>) -> Self {
+        Self { locked_reason: String::new(), metadata: Some(original), ..Self::converted(vpath, text, format) }
     }
 
     /// Opens a file: text tables (`.gxt2`, `.nametable`) as editable text that
@@ -201,6 +199,10 @@ impl Document {
         let Some(kind) = Kind::of(&vpath) else {
             return Self::from_bytes(vpath, data).ok_or_else(|| "not a text file".to_owned());
         };
+        Self::from_table(vpath, kind, data)
+    }
+
+    fn from_table(vpath: String, kind: Kind, data: &[u8]) -> Result<Self, String> {
         let (mut text, _) = texttable::to_text(kind, data).map_err(|e| format!("{e:#}"))?;
         let name = vpath.rsplit('/').next().unwrap_or(&vpath).to_owned();
         let tab_mark = text.contains('\t') && !text.contains(TAB_SHOWN) && !text.contains(TAB_HIDDEN);
@@ -217,14 +219,14 @@ impl Document {
             locked_reason: String::new(),
             converted: None,
             table: Some(kind),
-            placement: None,
+            text_form: None,
+            metadata: None,
             views: Vec::new(),
         })
     }
 
-    /// A GTA IV placement file (`.wpl`) as editable text (see
-    /// [`openrage_app::gta4::wpl_to_text`]).
-    pub fn placement(vpath: String, text: String, original: Vec<u8>) -> Self {
+    /// A GTA IV file as editable text (see [`TextForm::to_text`]).
+    pub fn text_form(vpath: String, text: String, original: Vec<u8>) -> Self {
         let name = vpath.rsplit('/').next().unwrap_or(&vpath).to_owned();
         Self {
             vpath,
@@ -236,16 +238,21 @@ impl Document {
             locked_reason: String::new(),
             converted: None,
             table: None,
-            placement: Some(original),
+            text_form: Some(original),
+            metadata: None,
             views: Vec::new(),
         }
     }
 
-    /// What saving writes: the text, or for text tables and placement files the converted file.
+    /// What saving writes: the text, or for text tables, files with a text form and metadata the converted file.
     pub fn save_bytes(&self, text: &str) -> Result<Vec<u8>, String> {
         let bytes = self.encode(text);
-        if let Some(original) = &self.placement {
-            return openrage_app::gta4::wpl_from_text(&String::from_utf8_lossy(&bytes), Some(original))
+        if let (Some(original), Some(form)) = (&self.text_form, TextForm::of(&self.vpath)) {
+            let new = form.from_text(&String::from_utf8_lossy(&bytes), original).map_err(|e| format!("{e:#}"))?;
+            return Ok(new.unwrap_or_else(|| original.clone()));
+        }
+        if let Some(original) = &self.metadata {
+            return openrage_app::rdr2::metadata::from_xml(original, &String::from_utf8_lossy(&bytes))
                 .map_err(|e| format!("{e:#}"));
         }
         match self.table {
@@ -298,6 +305,7 @@ pub fn open(ui: &AppWindow, doc: Document) {
     wire_views(&win, &doc);
     wire_reload(&win, ui, &doc);
     wire_close(&win, id);
+    crate::tour::editor::wire(ui, &win);
 
     if win.show().is_ok() {
         reset_view_soon(&win);
@@ -421,14 +429,14 @@ fn read_document(ui: &AppWindow, vpath: String, converted: Option<String>) -> an
         return Ok(crate::plugins_ui::plugin_document(&vpath));
     }
     let converted = converted.is_some();
-    if converted && openrage_app::texttable::is_rdr2_text_table(&vpath) {
-        crate::read_rdr2_text_table(&vpath).map(|text| Some(Document::rdr2_text_table(vpath, text)))
+    if openrage_app::texttable::is_rdr2_text_table(&vpath) {
+        Document::rdr2_text_table(&vpath).map(Some)
     } else if converted
         && (vpath.to_ascii_lowercase().ends_with(".ysc") || vpath.to_ascii_lowercase().ends_with(".sco"))
     {
         crate::read_script_listing(ui, &vpath).map(|text| Some(Document::script(vpath, text)))
     } else if converted {
-        crate::read_xml(ui, &vpath).map(|x| Some(Document::converted(vpath, x.text, x.encoding.name())))
+        crate::read_xml(ui, &vpath).and_then(|x| crate::xmlview::as_document(vpath, x)).map(Some)
     } else {
         crate::read_file(ui, &vpath).map(|data| Document::from_file(vpath, &data).ok())
     }
@@ -515,8 +523,8 @@ fn status_line(doc: &Document) -> String {
         if format == LISTING {
             return format!("{lines} lines · {LISTING}, read-only");
         }
-        if format == RDR2_TEXT {
-            return format!("{lines} lines · {RDR2_TEXT}, read-only");
+        if doc.metadata.is_some() {
+            return format!("{lines} lines · XML of a {format} file, saved back in its own format");
         }
         return format!("{lines} lines · XML converted from {format}");
     }
@@ -551,6 +559,11 @@ pub fn set_write_in_game(on: bool) {
 
 pub fn set_theme(mode: i32) {
     OPEN.with(|o| o.borrow().iter().for_each(|(_, w)| w.set_theme_mode(mode)));
+}
+
+/// Whether an open editor shows its guided tour.
+pub(crate) fn touring() -> bool {
+    OPEN.with(|o| o.borrow().iter().any(|(_, w)| !w.get_tour().is_empty()))
 }
 
 /// The newest editor window (for debug snapshots).

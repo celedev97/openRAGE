@@ -206,12 +206,13 @@ pub(crate) fn open_with(ui: &AppWindow, vpath: String, xml: Xml, services: Servi
             crate::export_xml(&ui, p.clone());
         }
     });
-    // XML stored as text is edited as the file itself; converted XML is read-only.
+    // XML stored as text is edited as the file itself; converted XML only where it can be written back.
     let plain = xml.encoding == openrage_app::metadata::Encoding::Text;
-    win.set_plain_text(plain);
+    let writable = can_write_back(&xml);
+    win.set_plain_text(plain || writable);
     let text = Rc::new(xml.text.clone());
     wire_copy_actions(&win, &state, &text);
-    wire_open_text(&win, ui, vpath, text, (plain, xml.encoding.name()));
+    wire_open_text(&win, ui, vpath, text, (plain, writable, xml.encoding.name()));
     show_window(win);
 }
 
@@ -263,7 +264,7 @@ fn wire_map_and_cast(win: &XmlWindow, ui: &AppWindow, vpath: &str, xml: &Xml) {
 fn shows_as_map(vpath: &str) -> bool {
     let lower = vpath.to_ascii_lowercase();
     (lower.ends_with(".ymap") || lower.ends_with(".#map"))
-        && !crate::with_app(|a| a.game_dir.as_deref().is_some_and(crate::is_rdr2_dir))
+        && crate::current_game(&["rdr2"]) != Some(openrage_app::batch::Game::Rdr2)
 }
 
 /// Refills the node list from the state, keeping the selected node if it is still shown.
@@ -371,19 +372,45 @@ fn wire_node_action(win: &XmlWindow, state: &Rc<RefCell<State>>, text: &Rc<Strin
     });
 }
 
+/// Whether the converted XML can be written back into its file: the metadata of
+/// Red Dead Redemption 2, when all of it could be read.
+fn can_write_back(xml: &Xml) -> bool {
+    use openrage_app::metadata::Encoding;
+    matches!(xml.encoding, Encoding::Meta | Encoding::Pso)
+        && xml.errors.is_empty()
+        && crate::current_game(&["rdr2"]) == Some(openrage_app::batch::Game::Rdr2)
+}
+
+/// Converted XML as a document of the text editor, editable if it can be written back.
+pub(crate) fn as_document(vpath: String, xml: Xml) -> anyhow::Result<crate::editor::Document> {
+    use crate::editor::Document;
+    let format = xml.encoding.name();
+    if !can_write_back(&xml) {
+        return Ok(Document::converted(vpath, xml.text, format));
+    }
+    let original = crate::read_rdr2_file(&vpath)?;
+    Ok(Document::rdr2_metadata(vpath, xml.text, format, original))
+}
+
 /// Opens the XML as text: edited as the file itself if `plain`, else as a converted document.
+/// A `writable` one is read again, as it may have been saved since the window was opened.
 fn wire_open_text(
     win: &XmlWindow,
     ui: &AppWindow,
     vpath: String,
     text: Rc<String>,
-    (plain, format): (bool, &'static str),
+    (plain, writable, format): (bool, bool, &'static str),
 ) {
     let main = ui.as_weak();
     win.on_open_text(move || {
         if let Some(ui) = main.upgrade() {
             if plain {
                 crate::open_editor(&ui, vpath.clone());
+            } else if writable {
+                match crate::read_xml(&ui, &vpath).and_then(|xml| as_document(vpath.clone(), xml)) {
+                    Ok(doc) => crate::editor::open(&ui, doc),
+                    Err(e) => crate::show_error(&ui, format!("Cannot read {vpath}: {e:#}")),
+                }
             } else {
                 crate::editor::open(&ui, crate::editor::Document::converted(vpath.clone(), text.to_string(), format));
             }

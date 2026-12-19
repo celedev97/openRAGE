@@ -10,7 +10,7 @@ pub(crate) fn cmd_rdr2_ped(
     load: bool,
 ) -> Result<()> {
     use openrage_app::metaped;
-    if !openrage_app::detect::is_rdr2_dir(game) {
+    if !(openrage_app::detect::game_of(game, &["rdr2"]) == Some(openrage_app::batch::Game::Rdr2)) {
         bail!("{} is not a Red Dead Redemption 2 folder", game.display());
     }
     let started = Instant::now();

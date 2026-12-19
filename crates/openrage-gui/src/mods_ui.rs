@@ -83,7 +83,7 @@ pub(crate) fn pick_package(ui: &AppWindow) {
     });
 }
 
-/// Reads a package, previews it and shows the install dialog.
+/// Reads a package, previews it and shows it in the install window.
 pub(crate) fn open_package(ui: &AppWindow, file: PathBuf) {
     let Some((game_dir, keys)) = with_app(|a| a.game_dir.clone().map(|d| (d, a.keys.clone()))) else { return };
     let weak = ui.as_weak();
@@ -93,36 +93,21 @@ pub(crate) fn open_package(ui: &AppWindow, file: PathBuf) {
             .and_then(|pkg| openrage_app::oiv::install::preview(&game_dir, keys, &pkg).map(|r| (pkg, r)));
         let _ = weak.upgrade_in_event_loop(move |ui| match result {
             Ok((pkg, report)) => {
-                let m = &pkg.metadata;
-                ui.set_oiv_title(format!("{} {}", m.name, m.version).trim().to_owned().into());
-                let mut sub = format!("by {}", if m.author.is_empty() { "unknown author" } else { &m.author });
-                if !m.web.is_empty() {
-                    sub.push_str(&format!(" · {}", m.web));
-                }
-                ui.set_oiv_subtitle(sub.into());
-                ui.set_oiv_description(m.description.clone().into());
-                let changes: Vec<String> = report
-                    .steps
-                    .iter()
-                    .map(|s| {
-                        let detail = if s.detail.is_empty() { String::new() } else { format!("  ({})", s.detail) };
-                        format!("{:<8} {}{detail}", s.action, s.target)
-                    })
-                    .collect();
-                ui.set_oiv_changes(changes.join("\n").into());
-                let mut problems: Vec<String> =
-                    report.blockers.iter().map(|b| format!("Cannot install: {b}")).collect();
-                problems.extend(report.warnings.iter().map(|w| format!("Note: {w}")));
-                ui.set_oiv_problems(problems.join("\n").into());
-                ui.set_oiv_can_install(report.blockers.is_empty());
-                ui.set_oiv_running(false);
-                ui.set_oiv_visible(true);
                 ui.set_status(SharedString::new());
+                let offer = oiv_install_ui::offer(&pkg.metadata, &report);
                 with_app(|a| a.package = Some(Arc::new(pkg)));
+                oiv_install_ui::show(&ui, offer);
             }
             Err(e) => show_error(&ui, format!("Could not read the package: {e:#}")),
         });
     });
+}
+
+/// How many changes of the package `group` the journal of the game's mods folder holds (callable from any thread).
+fn recorded(game_dir: &Path, group: &str) -> usize {
+    rage_mods::mods_dir(game_dir)
+        .and_then(|m| openrage_app::journal::Journal::new(&m).entries().ok())
+        .map_or(0, |entries| entries.iter().filter(|e| e.group.as_deref() == Some(group)).count())
 }
 
 pub(crate) fn install_package(ui: &AppWindow) {
@@ -136,28 +121,33 @@ pub(crate) fn install_package(ui: &AppWindow) {
     }) else {
         return;
     };
-    ui.set_oiv_running(true);
+    oiv_install_ui::set_installing();
+    let name = openrage_app::oiv::install::group_name(&pkg);
+    let before = recorded(&game_dir, &name);
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let started = Instant::now();
         let result = openrage_app::oiv::install::install(&game_dir, keys, &pkg);
-        let name = openrage_app::oiv::install::group_name(&pkg);
-        let _ = weak.upgrade_in_event_loop(move |ui| {
-            ui.set_oiv_running(false);
-            match result {
-                Ok(_) => {
-                    ui.set_oiv_visible(false);
-                    with_app(|a| a.package = None);
+        // Whatever an error left behind: the changes written before it stay in History.
+        let kept = recorded(&game_dir, &name).saturating_sub(before);
+        let _ = weak.upgrade_in_event_loop(move |ui| match result {
+            Ok(_) => {
+                let seconds = started.elapsed().as_secs_f32();
+                with_app(|a| a.package = None);
+                after_mods_change(&ui, &current);
+                ui.set_installed_notice(name.as_str().into());
+                mod_loader_ui::refresh(&ui);
+                ui.set_status(format!("Installed \"{name}\" in {seconds:.1}s — uninstall it from History.").into());
+                // Only a long installation is worth its time.
+                let seconds = if seconds >= 1.0 { format!("{seconds:.1}") } else { String::new() };
+                oiv_install_ui::set_result(oiv_install_ui::Stage::Done { seconds });
+            }
+            Err(e) => {
+                if kept > 0 {
                     after_mods_change(&ui, &current);
-                    ui.set_status(
-                        format!(
-                            "Installed \"{name}\" in {:.1}s — uninstall it from History.",
-                            started.elapsed().as_secs_f32()
-                        )
-                        .into(),
-                    );
                 }
-                Err(e) => ui.set_oiv_problems(format!("Installation failed: {e:#}").into()),
+                ui.set_status(format!("Could not install \"{name}\": {e:#}").into());
+                oiv_install_ui::set_result(oiv_install_ui::Stage::Failed { error: format!("{e:#}"), kept });
             }
         });
     });
@@ -175,6 +165,7 @@ pub(crate) fn uninstall_selected_group(ui: &AppWindow) {
         let result = openrage_app::oiv::install::uninstall(&game_dir, &group);
         let _ = weak.upgrade_in_event_loop(move |ui| {
             set_busy(&ui, false, String::new());
+            ui.set_installed_notice(SharedString::new());
             after_mods_change(&ui, browser::HISTORY_PATH);
             ui.set_status(
                 match result {

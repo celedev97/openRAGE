@@ -243,6 +243,23 @@ fn gta5_terrain_shows_its_four_layers_side_by_side() {
 }
 
 #[test]
+fn legacy_gta5_terrain_is_known_by_the_names_of_its_samplers() {
+    // As `terrain_cb_w_4lyr_lod` binds them: colours and normals of each layer, then the mask.
+    let mut s = Shader::default();
+    for (k, p) in param::TERRAIN_LAYER_SAMPLERS.into_iter().enumerate() {
+        s.add_sampler(p, format!("cs_rsl_aa_dirttrack{k}"));
+        s.add_sampler(rage_core::hash::joaat(&format!("BumpSampler_layer{k}")), format!("cs_rsl_aa_dirttrack{k}_n"));
+    }
+    s.add_sampler(param::LOOKUP_SAMPLER, "cs_rsn_sl_cellmask".into());
+    s.lay_terrain();
+    let layers: Vec<String> = (0..4).map(|k| format!("cs_rsl_aa_dirttrack{k}")).collect();
+    let layers: [&str; 4] = std::array::from_fn(|k| layers[k].as_str());
+    assert_eq!(s.terrain().and_then(terrain_atlas_layers), Some(layers));
+    assert_eq!(s.terrain_mask(), Some("cs_rsn_sl_cellmask"));
+    assert_eq!(s.base_texture(), Some("cs_rsl_aa_dirttrack0"), "its first layer, though named like dirt");
+}
+
+#[test]
 fn gta5_terrain_mixes_its_layers_by_blue_within_pairs_and_green_between_them() {
     let mesh = |colour: [f32; 4]| Mesh { positions: vec![[0.0; 3]], layer_weights: vec![colour], ..Default::default() };
     let mut d = Drawable { shaders: vec![terrain_shader()], ..Default::default() };
@@ -382,4 +399,86 @@ fn terrain_of_gta6_is_not_tinted_by_what_it_binds_as_tint() {
     assert!(s.terrain().is_some() && s.terrain_mask().is_some());
     assert_eq!(s.terrain_tint(), None);
     assert!(rdr2_terrain_shader().terrain_tint().is_some());
+}
+
+/// Both GTA Vs' file of a shader with numbers: a texture and `DirtDecalMask`, if it has one.
+fn decal_shader(layout_gen: Gen, name: &str, mask: Option<[f32; 3]>) -> Shader {
+    let name = rage_core::hash::joaat(name);
+    let mut m = Mem::new();
+    let picture = texture(&mut m, "shadows_ao");
+    let numbers = m.alloc(0x40);
+    let s = if layout_gen == Gen::Legacy {
+        m.f32s(numbers, &mask.unwrap_or_default());
+        // Another number before it: those have their data between the parameters and the names.
+        let mut params = vec![(0, Some(picture), param::DIFFUSE_SAMPLER), (1, Some(numbers), 5)];
+        params.extend(mask.map(|_| (1, Some(numbers), param::DIRT_DECAL_MASK)));
+        legacy_shader(&mut m, name, &params)
+    } else {
+        // In the second buffer, 20 bytes in.
+        m.f32s(numbers + 20, &mask.unwrap_or_default());
+        let at = 3 | 1 << 2 | 20 << 8 | 12 << 20;
+        let mut params = vec![(5, 3 | 4 << 20), (param::DIFFUSE_TEX, 0)];
+        params.extend(mask.map(|_| (param::DIRT_DECAL_MASK, at)));
+        let s = sga_shader(&mut m, name, &[picture], 1, &params);
+        let buffers = m.alloc(16);
+        m.ptr(buffers + 8, numbers);
+        m.ptr(s + 0x08, buffers);
+        s
+    };
+    let g = group(&mut m, &[s]);
+    m.ptr(SYS + 0x10, g);
+    let drawable = match layout_gen {
+        Gen::Legacy => parse_ydr(&m.res(VERSION_YDR_LEGACY)),
+        Gen::Enhanced => parse_ydr(&m.res(VERSION_YDR_ENHANCED)),
+        Gen::Rdr2 => parse_ydr_rdr2(&m.res(VERSION_YDR_ENHANCED)),
+    };
+    drawable.unwrap().shaders.remove(0)
+}
+
+#[test]
+fn the_dirt_of_both_gta5s_says_which_channel_of_its_picture_is_its_shape() {
+    for layout_gen in [Gen::Legacy, Gen::Enhanced] {
+        for mask in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.25, 0.25]] {
+            let dirt = decal_shader(layout_gen, "decal_dirt", Some(mask));
+            assert_eq!(dirt.decal, Some(MaskDecal::Dirt(mask)), "{layout_gen:?}");
+            assert_eq!(dirt.base_texture(), Some("shadows_ao"), "where its shape is");
+        }
+        let odd = decal_shader(layout_gen, "decal_dirt", Some([f32::NAN, -1.0, 7.0]));
+        assert_eq!(odd.decal, Some(MaskDecal::Dirt([0.0, 0.0, 1.0])), "{layout_gen:?}");
+        let without = decal_shader(layout_gen, "decal_dirt", None);
+        assert_eq!(without.decal, Some(MaskDecal::Dirt([1.0, 0.0, 0.0])), "{layout_gen:?}");
+    }
+}
+
+#[test]
+fn gta5s_decals_of_gloss_and_far_shadows_are_no_colours_either() {
+    for layout_gen in [Gen::Legacy, Gen::Enhanced] {
+        let gloss = decal_shader(layout_gen, "decal_spec_only", None);
+        assert_eq!((gloss.decal, gloss.base_texture()), (Some(MaskDecal::Gloss), None));
+        assert!(gloss.only_changes_light());
+        let shadow = decal_shader(layout_gen, "decal_shadow_only", None);
+        assert_eq!((shadow.decal, shadow.base_texture()), (Some(MaskDecal::FarShadow), Some("shadows_ao")));
+        assert!(!shadow.only_changes_light());
+        let paint = decal_shader(layout_gen, "decal", Some([1.0, 0.0, 0.0]));
+        assert_eq!((paint.decal, paint.base_texture()), (None, Some("shadows_ao")), "told by the shader");
+    }
+}
+
+#[test]
+fn rdr2s_shaders_of_the_same_names_keep_their_colours() {
+    for name in ["decal_dirt", "decal_spec_only", "decal_shadow_only"] {
+        let shader = decal_shader(Gen::Rdr2, name, Some([1.0, 0.0, 0.0]));
+        assert_eq!((shader.decal, shader.base_texture()), (None, Some("shadows_ao")), "{name}");
+        assert!(!shader.only_changes_light());
+    }
+}
+
+#[test]
+fn dirt_is_as_opaque_as_the_channels_its_mask_names() {
+    let opacity = MaskDecal::dirt_opacity;
+    let picture = [0.5, 0.25, 1.0];
+    assert_eq!(opacity([1.0, 0.0, 0.0], picture), 0.5);
+    assert_eq!(opacity([0.0, 1.0, 0.0], picture), 0.25);
+    assert_eq!(opacity([0.5, 0.0, 0.0], picture), 0.25, "fainter");
+    assert_eq!(opacity([1.0, 0.0, 1.0], picture), 1.0, "no more than wholly");
 }

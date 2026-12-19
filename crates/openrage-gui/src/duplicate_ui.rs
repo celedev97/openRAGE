@@ -47,7 +47,8 @@ pub(crate) struct DupGame {
 
 /// The open game, for the duplicate entry.
 pub(crate) fn dup_game() -> DupGame {
-    let supported = game_dir().is_some_and(|d| !is_rdr2_dir(&d) && !detect::is_gta6_dir(&d));
+    let supported =
+        game_dir().is_some_and(|d| !matches!(detect::game_of(&d, &["rdr2", "gta6"]), Some(Game::Rdr2 | Game::Gta6)));
     DupGame { overlay: overlay_name(), supported }
 }
 

@@ -185,7 +185,7 @@ export component XmlWindow inherits Window {
                     clicked => { root.open-text(); }
                 }
                 Button {
-                    text: @tr("Export XML…");
+                    text: @tr("Export to XML…");
                     icon: @image-url("../icons/export.svg");
                     colorize-icon: true;
                     clicked => { root.export-xml(); }
@@ -432,7 +432,7 @@ export component XmlWindow inherits Window {
                                             activated => { root.field-action(i, "open"); }
                                         }
                                         if f.can-open: MenuItem {
-                                            title: @tr("Show in folder");
+                                            title: @tr("Go to its folder");
                                             icon: @image-url("../icons/menu/folder.svg");
                                             activated => { root.field-action(i, "show-in-folder"); }
                                         }
@@ -574,7 +574,7 @@ export component XmlWindow inherits Window {
                                                     activated => { root.table-cell-action(i, ci, "open"); }
                                                 }
                                                 if c.can-open: MenuItem {
-                                                    title: @tr("Show in folder");
+                                                    title: @tr("Go to its folder");
                                                     icon: @image-url("../icons/menu/folder.svg");
                                                     activated => { root.table-cell-action(i, ci, "show-in-folder"); }
                                                 }
@@ -653,7 +653,7 @@ export component XmlWindow inherits Window {
                                     activated => { root.open-text(); }
                                 }
                                 MenuItem {
-                                    title: @tr("Export XML…");
+                                    title: @tr("Export to XML…");
                                     icon: @image-url("../icons/menu/export.svg");
                                     activated => { root.export-xml(); }
                                 }

@@ -64,8 +64,13 @@ pub(crate) fn register_about(ui: &AppWindow) {
     let w = ui.as_weak();
     ui.on_about_open_source(move || with_ui(&w, |ui| open_link(ui, licenses::REPOSITORY, "the source")));
     let w = ui.as_weak();
+    ui.on_open_modding_guide(move || with_ui(&w, |ui| open_link(ui, MODDING_GUIDE, "the modding guide")));
+    let w = ui.as_weak();
     ui.on_join_community(move || with_ui(&w, |ui| open_link(ui, licenses::COMMUNITY_URL, "the Fluxer community")));
 }
+
+/// Help → Modding guide…
+const MODDING_GUIDE: &str = "https://openrage.dev/modding/";
 
 /// Opens `url` in the browser; when that fails, the status bar names `what` and its address.
 fn open_link(ui: &AppWindow, url: &str, what: &str) {
