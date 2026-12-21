@@ -77,7 +77,7 @@ fn check_options(vpath: &str, o: &ReplaceOptions) -> Result<()> {
 }
 
 /// `--mods` replaces files of the game's archives. Such a file may already be a
-/// loose one in `lml/replace`, from an earlier run: it is then the template.
+/// loose one in `lml/replace`, from an earlier run.
 fn check_destination(game_dir: &Path, vpath: &str, o: &ReplaceOptions) -> Result<()> {
     if o.mods && openrage_app::mods::install::split(game_dir, vpath).is_none() {
         bail!("--mods needs a file inside the game's archives; use --out for a loose file");
@@ -155,6 +155,20 @@ fn warn_if_skinned(template: &rage_resource::Resource) -> Result<()> {
     Ok(())
 }
 
+/// The drawable to take the shaders, bones and size from. With `--mods` that is
+/// the original in the game's archive, so that an earlier run (whose loose file
+/// `node` is) neither limits the shaders nor leaves its meshes in the file; the
+/// loose file is only used when the game's archive has nothing of that name.
+fn template_node(game_dir: &Path, node: Node, vpath: &str, o: &ReplaceOptions, keys: Option<Arc<GtaVKeys>>) -> Node {
+    if !o.mods {
+        return node;
+    }
+    match vfs::resolve(game_dir, vpath, keys) {
+        Ok(original @ Node::Rpf8File(..)) => original,
+        _ => node,
+    }
+}
+
 /// Writes the new file to `--out` and installs it with `--mods`.
 fn save(
     game_dir: &Path,
@@ -186,7 +200,7 @@ pub(crate) fn replace_rdr2_drawable(
 ) -> Result<()> {
     check_options(vpath, o)?;
     check_destination(game_dir, vpath, o)?;
-    let (file, template) = read_template(node, vpath)?;
+    let (file, template) = read_template(template_node(game_dir, node, vpath, o, keys.clone()), vpath)?;
     let usable = rage_formats::ydr_write::usable_shaders_rdr2(&template)?;
     warn_if_skinned(&template)?;
     let levels = read_levels(obj, &usable, o)?;
@@ -232,8 +246,11 @@ mod tests {
     }
 
     #[test]
-    fn mods_replaces_its_own_file_again() {
-        let game = std::env::temp_dir().join(format!("openrage-rdr2-model-{}", std::process::id()));
+    fn mods_replaces_its_own_file_and_starts_from_the_original() {
+        // Under the build folder, like the scratch folders of other tests.
+        let game = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp/openrage-cli-rdr2-model")
+            .join(std::process::id().to_string());
         let _ = fs::remove_dir_all(&game);
         fs::create_dir_all(&game).unwrap();
         fs::write(game.join("RDR2.exe"), b"").unwrap();
@@ -256,7 +273,16 @@ mod tests {
             assert!(matches!(node, Node::PlainFile(_)), "a loose file of lml/replace");
             let (file, template) = read_template(node, vpath).unwrap();
             assert_eq!((file, template.system), (resource(fill), vec![fill; 16]));
+            // The next run starts from the original in the archive, not from this file.
+            let node = rage_mods::resolve(&game, vpath, None).unwrap().0;
+            let (_, template) = read_template(template_node(&game, node, vpath, &o, None), vpath).unwrap();
+            assert_eq!(template.system, vec![0; 16]);
         }
+        // A file that only exists loose is its own template.
+        let loose = game.join("loose.ydr");
+        fs::write(&loose, resource(7)).unwrap();
+        let node = template_node(&game, Node::PlainFile(loose), "levels.rpf/none.ydr", &o, None);
+        assert_eq!(read_template(node, "none").unwrap().1.system, vec![7; 16]);
         assert!(check_destination(&game, "loose.ydr", &o).is_err());
         fs::remove_dir_all(&game).unwrap();
     }
