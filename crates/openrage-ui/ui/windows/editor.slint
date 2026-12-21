@@ -36,6 +36,10 @@ export component EditorWindow inherits Window {
     in property <string> status;
     in-out property <bool> confirm-close;
     in-out property <bool> wrap: false;
+    // The lines of the text as the text field shows them (an empty text has one), counted by the Rust side.
+    in property <int> line-count: 1;
+    // How far inside the text field its text starts: the padding of the widget style (2px in the cupertino style).
+    in property <length> text-inset: 12px;
     in property <bool> has-tabs;
     in-out property <bool> tabs-shown;
     // Other ways to show the same file (e.g. a plugin's and OpenRAGE's own); empty for one.
@@ -51,6 +55,8 @@ export component EditorWindow inherits Window {
     callback reload();
     callback toggle-tabs();
     callback copy-path();
+    // The text was typed into; its lines are counted again.
+    callback text-edited(string);
     // The guided tour of the editor (`editor` while it runs, "" otherwise) and its step; it was read to its end
     // or skipped; no tour is to start on its own any more.
     in-out property <string> tour;
@@ -74,6 +80,19 @@ export component EditorWindow inherits Window {
     // The margin around the read-only banner, none around the edit-mode strip (for the tour).
     property <length> lock-inset: !root.editable || root.locked-reason != "" ? Theme.space-xl : 0px;
     property <bool> can-save: root.editable && root.locked-reason == "" && root.modified && !root.saving;
+    // Line numbers beside the text. Not while lines are wrapped: a wrapped line takes several rows, and the
+    // text field does not tell where each one starts.
+    property <bool> numbered: !root.wrap;
+    // A text taller than the field tells the height of its lines exactly; measured on a hundred lines it is
+    // off by a hair, which adds up to several pixels thousands of lines down.
+    property <length> line-height: editor.content-height > editor.visible-height
+        ? editor.content-height / root.line-count : line-probe.preferred-height / 100;
+    // Room for the highest number, at least two digits.
+    property <length> gutter-width: !root.numbered ? 0px
+        : max(2 * line-probe.preferred-width, count-probe.preferred-width) + Theme.space-l + Theme.space-s;
+    // Only the numbers of the lines in view are laid out.
+    property <int> first-line: max(0, floor(-editor.content-y / root.line-height));
+    property <int> lines-in-view: max(0, min(ceil(editor.visible-height / root.line-height) + 1, root.line-count - root.first-line));
 
     scope := FocusScope {
         KeyBinding {
@@ -227,15 +246,57 @@ export component EditorWindow inherits Window {
                 border-width: 1px;
                 border-color: Theme.card-outline;
                 clip: true;
+                // A hundred lines and the highest number in the text's font, for the measures of the line numbers
+                // (the height of a single line comes out rounded). In a box without a size, so that they ask for
+                // no room in the window.
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    width: 0;
+                    height: 0;
+                    visible: false;
+                    line-probe := Text {
+                        text: "0\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n";
+                        font-family: root.mono-font;
+                        font-size: editor.font-size;
+                    }
+                    count-probe := Text {
+                        text: root.line-count;
+                        font-family: root.mono-font;
+                        font-size: editor.font-size;
+                    }
+                }
+                if root.numbered: Rectangle {
+                    x: 0;
+                    width: root.gutter-width;
+                    background: Theme.surface;
+                    clip: true;
+                    for i in root.lines-in-view: line-number := Text {
+                        x: 0;
+                        y: root.text-inset + editor.content-y + (root.first-line + i) * root.line-height;
+                        width: parent.width - Theme.space-s;
+                        height: root.line-height;
+                        text: root.first-line + i + 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        font-family: root.mono-font;
+                        font-size: editor.font-size;
+                        color: Theme.text-muted;
+                    }
+                }
                 editor := TextEdit {
-                    width: 100%;
+                    x: root.gutter-width;
+                    width: parent.width - root.gutter-width;
                     height: 100%;
                     text <=> root.text;
                     font-family: root.mono-font;
                     read-only: !root.editable || root.locked-reason != "" || root.saving;
                     font-size: 13px * Theme.text-scale;
                     wrap: root.wrap ? TextWrap.word-wrap : TextWrap.no-wrap;
-                    edited => { root.modified = true; }
+                    edited(text) => {
+                        root.modified = true;
+                        root.text-edited(text);
+                    }
                 }
                 // On top of the TextEdit, replacing its own menu (cut, copy, paste,
                 // select all) with one that also has the editor's actions.
@@ -314,6 +375,13 @@ export component EditorWindow inherits Window {
                             font-size: Theme.font-small;
                             color: Theme.text-muted;
                         }
+                    }
+                    line-total := Text {
+                        horizontal-stretch: 0;
+                        text: @tr("Lines: {}", root.line-count);
+                        vertical-alignment: center;
+                        font-size: Theme.font-small;
+                        color: Theme.text-muted;
                     }
             }
         }

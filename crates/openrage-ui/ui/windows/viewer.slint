@@ -259,6 +259,10 @@ export component ViewerWindow inherits Window {
     callback tour-all-off();
     // Numbers about the shown model (one line each).
     in property <string> stats;
+    // The texture variants of a ped component or prop (empty when there is no choice).
+    in property <[string]> texture-variants;
+    in-out property <int> texture-variant-index;
+    callback texture-variant-selected(int);
     // Textures the user added, and what happened to the last one.
     in property <[string]> added-textures;
     in property <string> texture-status;
@@ -972,6 +976,20 @@ export component ViewerWindow inherits Window {
                                         model: root.liveries;
                                         current-index <=> root.livery-index;
                                         selected(i) => { root.livery-selected(i); }
+                                    }
+                                }
+                                if root.texture-variants.length > 0: HorizontalLayout {
+                                    spacing: Theme.space-s;
+                                    Text {
+                                        text: @tr("Texture");
+                                        vertical-alignment: center;
+                                        color: Theme.text-muted;
+                                    }
+                                    Dropdown {
+                                        label: @tr("Texture");
+                                        model: root.texture-variants;
+                                        current-index <=> root.texture-variant-index;
+                                        selected(i) => { root.texture-variant-selected(i); }
                                     }
                                 }
                                 Text {

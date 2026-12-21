@@ -142,3 +142,79 @@ fn the_textures_of_a_model_that_cannot_be_read_are_none() {
     assert!(gta5_model_textures(&empty_resource(), "adder.ytd").is_none());
     assert!(gta4_model_textures(&empty_resource()).is_none());
 }
+
+fn picture_file(name: &str, w: u32, h: u32) -> PathBuf {
+    let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % w * 255 / w) as u8, (i / w * 255 / h) as u8, 80, 255]).collect();
+    let dir =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-pictures").join(std::process::id().to_string());
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(name);
+    std::fs::write(&path, rage_formats::png(w, h, &rgba).unwrap()).unwrap();
+    path
+}
+
+fn stored(format: Format) -> Texture {
+    Texture {
+        name: "old".into(),
+        width: 64,
+        height: 32,
+        depth: 1,
+        levels: 1,
+        format,
+        dimension: Dimension::Texture2D,
+        usage: 20,
+        data: Vec::new(),
+    }
+}
+
+#[test]
+fn a_picture_becomes_a_texture_like_the_one_it_replaces() {
+    let path = picture_file("like.png", 20, 12);
+    let old = stored(Format::BC3_UNORM_SRGB);
+    let t = texture_from_file("old", &path, &ImportOptions::default(), Some(&old)).unwrap();
+    assert_eq!((t.width, t.height, t.format), (20, 12, Format::BC3_UNORM_SRGB));
+    assert_eq!(t.data.len(), t.expected_size().unwrap());
+    // Nothing to follow: BC1 for an opaque picture, colour unless the name says it holds data.
+    let new = texture_from_file("new_ab", &path, &ImportOptions::default(), None).unwrap();
+    assert_eq!(new.format, Format::BC1_UNORM_SRGB);
+    let normals = texture_from_file("new_nm", &path, &ImportOptions::default(), None).unwrap();
+    assert_eq!(normals.format, Format::BC1_UNORM);
+}
+
+#[test]
+fn only_maps_of_data_are_linear_by_name() {
+    for data in ["rock_nm", "ROCK_N", "rock_ma", "rock_mb"] {
+        assert!(!srgb_by_name(data), "{data}");
+    }
+    for colour in ["rock_ab", "rock_abal", "rock", "enamel", "name"] {
+        assert!(srgb_by_name(colour), "{colour}");
+    }
+}
+
+#[test]
+fn import_options_override_the_old_texture() {
+    use rage_formats::texture::encode::Codec;
+    let path = picture_file("opts.png", 20, 12);
+    let old = stored(Format::BC1_UNORM_SRGB);
+    let options =
+        ImportOptions { codec: Some(Codec::Bc7), size: Some(ImportSize::Same), levels: Some(3), srgb: Some(false) };
+    let t = texture_from_file("old", &path, &options, Some(&old)).unwrap();
+    assert_eq!((t.width, t.height, t.levels, t.format), (64, 32, 3, Format::BC7_UNORM));
+    let options = ImportOptions { size: Some(ImportSize::Same), ..Default::default() };
+    assert!(texture_from_file("new", &path, &options, None).is_err());
+}
+
+#[test]
+fn import_sizes_are_parsed() {
+    assert_eq!(ImportSize::parse("256x128"), Some(ImportSize::Pixels(256, 128)));
+    assert_eq!(ImportSize::parse("SAME"), Some(ImportSize::Same));
+    assert_eq!(ImportSize::parse("big"), None);
+    assert_eq!(ImportSize::parse("12x"), None);
+}
+
+#[test]
+fn a_missing_picture_names_the_file() {
+    let err =
+        texture_from_file("x", &PathBuf::from("no-such-picture.png"), &ImportOptions::default(), None).unwrap_err();
+    assert!(err.to_string().starts_with("reading no-such-picture.png"), "{err}");
+}

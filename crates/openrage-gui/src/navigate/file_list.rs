@@ -108,6 +108,7 @@ pub(super) fn show_texture_mode(ui: &AppWindow, selected_row: Option<usize>) {
     let texture_mode = with_app(|a| matches!(location(a), Some(Location::Textures { .. })));
     ui.set_texture_mode(texture_mode);
     ui.set_textures_locked(with_app(|a| matches!(location(a), Some(Location::Textures { read_only: true, .. }))));
+    ui.set_textures_loose(with_app(|a| a.listing.as_ref().is_some_and(browser::is_loose_textures)));
     ui.set_textures_game(with_app(|a| textures_game(a)).into());
     ui.set_texture_selected(texture_mode && selected_row.is_some());
 }

@@ -2021,7 +2021,7 @@ pub fn render(
     (w, h): (u32, u32),
 ) -> Option<slint::Image> {
     let around = Around { lines, ..Around::default() };
-    render_scene(&[SceneItem { preview, look, model: math::IDENTITY, skin }], &around, camera, w, h)
+    render_scene(&[SceneItem { preview, look, model: preview.loaded.standing(), skin }], &around, camera, w, h)
 }
 
 /// What [`render_with`] draws besides the model.
@@ -2054,13 +2054,9 @@ pub fn render_with(
         shading: extras.shading,
         ..Around::default()
     };
-    let mut items = vec![SceneItem { preview, look, model: math::IDENTITY, skin }];
-    items.extend(extras.collision.map(|(preview, look)| SceneItem {
-        preview,
-        look,
-        model: math::IDENTITY,
-        skin: None,
-    }));
+    let model = preview.loaded.standing();
+    let mut items = vec![SceneItem { preview, look, model, skin }];
+    items.extend(extras.collision.map(|(preview, look)| SceneItem { preview, look, model, skin: None }));
     render_scene(&items, &around, camera, extras.size.0, extras.size.1)
 }
 

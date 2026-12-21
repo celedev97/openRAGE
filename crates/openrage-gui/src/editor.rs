@@ -300,6 +300,7 @@ pub fn open(ui: &AppWindow, doc: Document) {
     let doc = Rc::new(RefCell::new(doc));
 
     wire_save(&win, ui, &doc);
+    wire_line_count(&win);
     wire_main_window_links(&win, ui);
     wire_toggle_tabs(&win, &doc);
     wire_views(&win, &doc);
@@ -322,7 +323,11 @@ fn fill_window(win: &EditorWindow, ui: &AppWindow, doc: &Document) {
     win.set_mono_font(ui.get_mono_font());
     win.set_heading(doc.name.clone().into());
     win.set_path(doc.vpath.clone().into());
-    win.set_text(doc.text.clone().into());
+    // The text field of the cupertino style (macOS) starts its text closer to its edge.
+    if cfg!(target_os = "macos") {
+        win.set_text_inset(2.0);
+    }
+    set_text(win, &doc.text);
     win.set_editable(ui.get_edit_mode());
     win.set_locked_reason(doc.locked_reason.clone().into());
     win.set_status(status_line(doc).into());
@@ -335,6 +340,29 @@ fn set_views(win: &EditorWindow, doc: &Document) {
     let labels: Vec<slint::SharedString> = doc.views.iter().map(|(label, _)| label.into()).collect();
     win.set_views(slint::ModelRc::new(slint::VecModel::from(labels)));
     win.set_view(0);
+}
+
+/// The lines the text field shows for `text`: one more than its line breaks, so an empty text has one
+/// and the empty line after a final line break counts (it gets a line number like the others).
+pub fn line_count(text: &str) -> i32 {
+    let breaks = text.bytes().filter(|&b| b == b'\n').count();
+    i32::try_from(breaks + 1).unwrap_or(i32::MAX)
+}
+
+/// Shows `text` in the window, with its lines counted.
+fn set_text(win: &EditorWindow, text: &str) {
+    win.set_text(text.into());
+    win.set_line_count(line_count(text));
+}
+
+/// Counts the lines again while the text is typed into.
+fn wire_line_count(win: &EditorWindow) {
+    let w = win.as_weak();
+    win.on_text_edited(move |text| {
+        if let Some(win) = w.upgrade() {
+            win.set_line_count(line_count(&text));
+        }
+    });
 }
 
 fn wire_save(win: &EditorWindow, ui: &AppWindow, doc: &Rc<RefCell<Document>>) {
@@ -415,7 +443,7 @@ fn wire_views(win: &EditorWindow, doc: &Rc<RefCell<Document>>) {
         let Some(win) = w.upgrade() else { return };
         let mut doc = d.borrow_mut();
         let Some((_, text)) = usize::try_from(i).ok().and_then(|i| doc.views.get(i)).cloned() else { return };
-        win.set_text(text.clone().into());
+        set_text(&win, &text);
         doc.text = text;
         win.set_view(i);
         win.set_status(status_line(&doc).into());
@@ -452,7 +480,7 @@ fn wire_reload(win: &EditorWindow, ui: &AppWindow, doc: &Rc<RefCell<Document>>) 
         };
         match read_document(&ui, vpath, converted) {
             Ok(Some(new)) => {
-                win.set_text(show_tabs(&new.text, win.get_tabs_shown()).into());
+                set_text(&win, &show_tabs(&new.text, win.get_tabs_shown()));
                 reset_view_soon(&win);
                 win.set_has_tabs(new.tab_mark);
                 win.set_locked_reason(new.locked_reason.clone().into());
@@ -509,27 +537,27 @@ pub fn show_tabs(text: &str, shown: bool) -> String {
     }
 }
 
+/// What kind of file this is. The number of lines is shown beside it and follows the text.
 fn status_line(doc: &Document) -> String {
-    let lines = doc.text.lines().count();
     let endings = if doc.crlf { "CRLF" } else { "LF" };
     let tabs = if doc.tab_mark { " · contains tabs" } else { "" };
     if let Some(format) = &doc.converted {
         if format == SCRIPT {
-            return format!("{lines} lines · script disassembly");
+            return "script disassembly".into();
         }
         if format == PLUGIN {
-            return format!("{lines} lines · read-only");
+            return "read-only".into();
         }
         if format == LISTING {
-            return format!("{lines} lines · {LISTING}, read-only");
+            return format!("{LISTING}, read-only");
         }
         if doc.metadata.is_some() {
-            return format!("{lines} lines · XML of a {format} file, saved back in its own format");
+            return format!("XML of a {format} file, saved back in its own format");
         }
-        return format!("{lines} lines · XML converted from {format}");
+        return format!("XML converted from {format}");
     }
     if let Some(kind) = doc.table {
-        return format!("{lines} lines · {}, saved back in its own format", kind.name());
+        return format!("{}, saved back in its own format", kind.name());
     }
     let encoding = if !doc.locked_reason.is_empty() {
         "other encoding"
@@ -538,7 +566,7 @@ fn status_line(doc: &Document) -> String {
     } else {
         "UTF-8"
     };
-    format!("{lines} lines · {encoding} · {endings}{tabs}")
+    format!("{encoding} · {endings}{tabs}")
 }
 
 fn forget(id: u64) {

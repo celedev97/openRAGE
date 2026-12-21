@@ -365,6 +365,16 @@ fn skeleton_candidates(game_dir: &Path, keys: Option<Arc<GtaVKeys>>, load: &[Str
     candidates
 }
 
+/// The corners of what is shown of a model that stands alone ([`standing`](openrage_app::models::LoadedModel::standing)).
+pub(crate) fn standing_bounds(
+    model: &openrage_app::models::LoadedModel,
+    shown: &[bool],
+) -> Option<([f32; 3], [f32; 3])> {
+    let (lo, hi) = openrage_app::render::bounds(model, shown)?;
+    let [a, b] = [lo, hi].map(|p| rage_formats::math::transform_point(&model.standing(), p));
+    Some((std::array::from_fn(|k| a[k].min(b[k])), std::array::from_fn(|k| a[k].max(b[k]))))
+}
+
 /// Renders a model into an image of `w × h` pixels: on the GPU if there is
 /// one, else with the software renderer. With `grid`, the floor grid and the
 /// axes are drawn around it.
@@ -376,7 +386,7 @@ pub(crate) fn render_image(
     (w, h): (usize, usize),
 ) -> Option<(slint::Image, ModelRc<GizmoAxis>)> {
     let look = model.look.read().ok()?.clone();
-    let Some((lo, hi)) = openrage_app::render::bounds(&model.loaded, &look.parts) else {
+    let Some((lo, hi)) = standing_bounds(&model.loaded, &look.parts) else {
         // Nothing shown: an empty (transparent) image.
         let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w as u32, h as u32);
         return Some((slint::Image::from_rgba8_premultiplied(buffer), ModelRc::default()));
@@ -390,7 +400,14 @@ pub(crate) fn render_image(
     {
         return Some((img, gizmo));
     }
-    let rgba = openrage_app::render::render_camera(&model.loaded, &look, &model.materials, &camera, skin, w, h);
+    let item = openrage_app::render::SceneItem {
+        model: &model.loaded,
+        look: &look,
+        materials: &model.materials,
+        transform: model.loaded.standing(),
+        skin,
+    };
+    let rgba = openrage_app::render::render_scene(&[item], &camera, w, h);
     let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w as u32, h as u32);
     Some((slint::Image::from_rgba8(buffer), gizmo))
 }

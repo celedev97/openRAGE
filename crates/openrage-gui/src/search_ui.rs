@@ -2,8 +2,10 @@
 //! shown in its folder in the main window, where everything can be done with it.
 
 use std::cell::RefCell;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
+
+use slint::Model;
 
 use crate::*;
 
@@ -11,7 +13,12 @@ thread_local! {
     static WINDOW: RefCell<Option<SearchWindow>> = const { RefCell::new(None) };
     /// The path of every hit on show.
     static PATHS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// Set once the hits that are being looked into are no longer the ones on show.
+    static STALE: RefCell<Arc<AtomicBool>> = RefCell::new(Arc::new(AtomicBool::new(false)));
 }
+
+/// How many text hits are looked into before what was found is put on their lines.
+const LOCATE_BATCH: usize = 16;
 
 /// Counts the searches of the window, so that only the newest one is shown.
 static RUN: LazyLock<Arc<AtomicU64>> = LazyLock::new(|| Arc::new(AtomicU64::new(0)));
@@ -169,6 +176,61 @@ pub(crate) fn show(win: &SearchWindow, query: &str, found: search::Found, ms: u1
     win.set_summary(summary.into());
     PATHS.with(|p| *p.borrow_mut() = items.iter().map(|i| i.vpath.clone().unwrap_or_default()).collect());
     win.set_hits(ModelRc::new(VecModel::from(items.iter().map(hit).collect::<Vec<_>>())));
+    locate_text_hits(query, &items);
+}
+
+/// The rows and paths of the hits found by their text.
+fn text_hits(items: &[Item]) -> Vec<(usize, String)> {
+    let text = |i: &Item| i.info == legend::HIT_TEXT;
+    items.iter().enumerate().filter(|(_, i)| text(i)).filter_map(|(row, i)| Some((row, i.vpath.clone()?))).collect()
+}
+
+/// Reads the text hits in the background and adds to each line where the text is: the index only knows that a
+/// file has the words, not where or how often. The lines fill in a few at a time; a new list of hits ends it.
+fn locate_text_hits(query: &str, items: &[Item]) {
+    let stale = Arc::new(AtomicBool::new(false));
+    STALE.with(|s| s.replace(Arc::clone(&stale))).store(true, Ordering::Relaxed);
+    let hits = text_hits(items);
+    let place = with_app(|a| a.game_dir.clone().map(|dir| (dir, a.keys.clone(), a.overlay)));
+    let (Some((game_dir, keys, overlay)), false) = (place, hits.is_empty()) else { return };
+    let query = preview::text_hit_query(query);
+    std::thread::spawn(move || {
+        for batch in hits.chunks(LOCATE_BATCH) {
+            if stale.load(Ordering::Relaxed) {
+                return;
+            }
+            let notes = match_notes(&game_dir, &query, batch, keys.as_ref(), overlay);
+            let stale = Arc::clone(&stale);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let (Some(win), false) = (window(), stale.load(Ordering::Relaxed)) {
+                    add_notes(&win, notes);
+                }
+            });
+        }
+    });
+}
+
+/// Where each of the text hits has the text searched for; those that cannot be read are left out.
+fn match_notes(
+    game_dir: &Path,
+    query: &str,
+    hits: &[(usize, String)],
+    keys: Option<&Arc<GtaVKeys>>,
+    overlay: bool,
+) -> Vec<(usize, String)> {
+    let note = |vpath: &str| preview::hit_match_note(game_dir, vpath, query, keys.cloned(), overlay);
+    hits.iter().filter_map(|(row, vpath)| Some((*row, note(vpath)?))).collect()
+}
+
+/// Adds what was found out about the hits of these rows to their details.
+fn add_notes(win: &SearchWindow, notes: Vec<(usize, String)>) {
+    let hits = win.get_hits();
+    for (row, note) in notes {
+        if let Some(mut hit) = hits.row_data(row) {
+            hit.detail = format!("{} · {note}", hit.detail).into();
+            hits.set_row_data(row, hit);
+        }
+    }
 }
 
 /// The line of a hit: its name, what it is, and where.

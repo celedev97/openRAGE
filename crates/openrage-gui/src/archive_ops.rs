@@ -512,23 +512,31 @@ pub(crate) enum TextureAction {
 /// result into the mods folder (in the background).
 pub(crate) fn edit_texture(ui: &AppWindow, action: TextureAction) {
     if texture_edit::read_only_textures() {
+        let loose = with_app(|a| a.listing.as_ref().is_some_and(browser::is_loose_textures));
         ui.set_status(
-            "Textures inside particle dictionaries (.ypt) can be viewed and extracted, not changed yet.".into(),
+            if loose {
+                "Textures of loose files can be viewed and extracted, not changed yet."
+            } else {
+                "Textures inside particle dictionaries (.ypt) can be viewed and extracted, not changed yet."
+            }
+            .into(),
         );
         return;
     }
-    let Some((game_dir, keys, ytd, selected)) = texture_edit::open_dictionary() else {
+    let Some(open) = texture_edit::open_dictionary() else {
         return;
     };
-    if action != TextureAction::Add && selected.is_none() {
+    if action != TextureAction::Add && open.3.is_none() {
         ui.set_status("Select a texture first.".into());
         return;
     }
     let weak = ui.as_weak();
+    let options = texture_edit::import_options(ui);
     std::thread::spawn(move || {
-        let Some(edit) = texture_edit::pick_edit(action, &selected, &weak) else {
+        let Some(edit) = texture_edit::pick_edit(action, &open, &options, &weak) else {
             return;
         };
+        let (game_dir, keys, ytd, _) = open;
         let owner = browser::texture_owner(&ytd).to_owned();
         let copies = copy_notice::first_copies(&game_dir, [owner.as_str()], install::Dest::chosen(&game_dir));
         let _ = weak.upgrade_in_event_loop(move |ui| {

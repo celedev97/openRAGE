@@ -1,3 +1,4 @@
+use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, Model};
 
 use crate::editor::*;
@@ -20,7 +21,8 @@ fn opening_a_document_fills_the_window() {
     assert!(win.get_editable());
     assert!(win.get_has_tabs());
     assert_eq!(win.get_locked_reason(), "");
-    assert_eq!(win.get_status(), "1 lines · UTF-8 · LF · contains tabs");
+    assert_eq!(win.get_status(), "UTF-8 · LF · contains tabs");
+    assert_eq!(win.get_line_count(), 2);
     assert_eq!(win.get_mono_font(), ui.get_mono_font());
 }
 
@@ -94,7 +96,8 @@ fn reloading_reads_the_file_again_and_clears_the_modified_flag() {
     win.invoke_reload();
     assert_eq!(win.get_text(), "second\nline\n");
     assert!(!win.get_modified());
-    assert_eq!(win.get_status(), "2 lines · UTF-8 · LF");
+    assert_eq!(win.get_status(), "UTF-8 · LF");
+    assert_eq!(win.get_line_count(), 3);
 }
 
 #[test]
@@ -164,6 +167,67 @@ fn closing_an_unmodified_editor_hides_it() {
     assert!(!win.get_confirm_close());
 }
 
+#[test]
+fn the_lines_are_counted_as_the_text_field_shows_them() {
+    assert_eq!(line_count(""), 1);
+    assert_eq!(line_count("one"), 1);
+    assert_eq!(line_count("one\ntwo"), 2);
+    // The empty line after the last line break is one the cursor can stand in.
+    assert_eq!(line_count("one\ntwo\n"), 3);
+    assert_eq!(line_count("\n\n"), 3);
+}
+
+#[test]
+fn typing_counts_the_lines_again() {
+    let ui = main_window();
+    let win = open_text(&ui, "a.txt", b"one");
+    assert_eq!(win.get_line_count(), 1);
+    win.invoke_text_edited("one\ntwo\nthree".into());
+    assert_eq!(win.get_line_count(), 3);
+    win.invoke_text_edited("".into());
+    assert_eq!(win.get_line_count(), 1);
+}
+
+/// The line numbers shown beside the text, top to bottom.
+fn line_numbers(win: &EditorWindow) -> Vec<String> {
+    ElementHandle::find_by_element_id(win, "EditorWindow::line-number")
+        .filter_map(|e| e.accessible_label().map(|l| l.to_string()))
+        .collect()
+}
+
+#[test]
+fn every_line_has_its_number_beside_the_text() {
+    let ui = main_window();
+    let win = open_text(&ui, "a.txt", b"one\ntwo\nthree");
+    assert_eq!(line_numbers(&win), ["1", "2", "3"]);
+    win.invoke_text_edited("one\ntwo\nthree\nfour".into());
+    assert_eq!(line_numbers(&win), ["1", "2", "3", "4"]);
+}
+
+#[test]
+fn wrapped_lines_are_not_numbered() {
+    let ui = main_window();
+    let win = open_text(&ui, "a.txt", b"one\ntwo");
+    win.set_wrap(true);
+    assert!(line_numbers(&win).is_empty());
+    win.set_wrap(false);
+    assert_eq!(line_numbers(&win), ["1", "2"]);
+}
+
+#[test]
+fn the_line_numbers_take_no_room_from_the_rest_of_the_window() {
+    let ui = main_window();
+    let text = "line\n".repeat(500);
+    let win = open_text(&ui, "long.txt", text.as_bytes());
+    win.window().set_size(slint::LogicalSize::new(980.0, 760.0));
+    slint::platform::update_timers_and_animations();
+    let part = |id: &str| ElementHandle::find_by_element_id(&win, id).next().unwrap_or_else(|| panic!("no {id}"));
+    let total = part("EditorWindow::line-total");
+    assert_eq!(total.accessible_label().as_deref(), Some("Lines: 501"));
+    let bottom = total.absolute_position().y + total.size().height;
+    assert!(bottom <= 760.0, "the footer ends at {bottom}, below the window");
+}
+
 fn status_of(doc: Document) -> String {
     let ui = main_window();
     open(&ui, doc);
@@ -174,29 +238,26 @@ fn status_of(doc: Document) -> String {
 fn the_status_line_names_encoding_endings_and_tabs() {
     assert_eq!(
         status_of(Document::from_bytes("a".into(), b"\xEF\xBB\xBFa\r\nb\r\n").unwrap()),
-        "2 lines · UTF-8 with BOM · CRLF"
+        "UTF-8 with BOM · CRLF"
     );
     let utf16: Vec<u8> = [0xFF, 0xFE, b'h', 0].to_vec();
-    assert_eq!(status_of(Document::from_bytes("b".into(), &utf16).unwrap()), "1 lines · other encoding · LF");
+    assert_eq!(status_of(Document::from_bytes("b".into(), &utf16).unwrap()), "other encoding · LF");
 }
 
 #[test]
 fn the_status_line_of_converted_documents_names_their_origin() {
-    assert_eq!(
-        status_of(Document::converted("a.ymap".into(), "<a/>\n<b/>".into(), "PSO")),
-        "2 lines · XML converted from PSO"
-    );
-    assert_eq!(status_of(Document::script("a.ysc".into(), "x\n".into())), "1 lines · script disassembly");
+    assert_eq!(status_of(Document::converted("a.ymap".into(), "<a/>\n<b/>".into(), "PSO")), "XML converted from PSO");
+    assert_eq!(status_of(Document::script("a.ysc".into(), "x\n".into())), "script disassembly");
     assert_eq!(
         status_of(Document::rdr2_metadata("b.ymap".into(), "<a/>\n<b/>".into(), "PSO", Vec::new())),
-        "2 lines · XML of a PSO file, saved back in its own format"
+        "XML of a PSO file, saved back in its own format"
     );
 }
 
 #[test]
 fn the_status_line_of_a_text_table_names_its_kind() {
     let doc = Document::from_file("n.nametable".into(), b"a\0b\0").unwrap();
-    assert_eq!(status_of(doc), "2 lines · name table, saved back in its own format");
+    assert_eq!(status_of(doc), "name table, saved back in its own format");
 }
 
 #[test]
@@ -207,11 +268,12 @@ fn a_plugin_view_switches_to_the_original_and_back() {
     let win = newest().expect("an editor window");
     assert_eq!(win.get_views().row_count(), 2);
     assert_eq!((win.get_view(), win.get_text().as_str()), (0, "void f() {}\n"));
+    assert_eq!(win.get_line_count(), 2);
     win.invoke_pick_view(1);
     assert_eq!((win.get_view(), win.get_text().as_str()), (1, "Format: x\n"));
     win.invoke_pick_view(0);
     assert_eq!(win.get_text(), "void f() {}\n");
-    assert_eq!(win.get_status(), "1 lines · read-only");
+    assert_eq!(win.get_status(), "read-only");
 }
 
 #[test]

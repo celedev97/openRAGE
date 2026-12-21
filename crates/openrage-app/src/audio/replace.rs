@@ -94,19 +94,24 @@ fn refuse_streams(awc: &Awc, awc_name: &str) -> Result<()> {
 /// The channels of a stream (`awc`) given the audio of WAV files, converted to the channel's sample rate; they
 /// must not be longer than the channel then; the stream keeps its layout, so a shorter one is followed by silence.
 fn replace_stream_channels(awc: &Awc, awc_name: &str, wavs: &[(String, Vec<u8>)], to: WavsTo) -> Result<Replaced> {
-    let names: Vec<String> = wavs.iter().map(|(n, _)| n.clone()).collect();
-    // A WAV that names no channel cannot be added: a stream has the channels it has.
-    let to = if to == WavsTo::NamedOrNew { WavsTo::Named(None) } else { to };
-    let ids = assign(awc, awc_name, &names, to)?;
     let mut notes = Vec::new();
-    let mut pcms = Vec::with_capacity(wavs.len());
-    for (name, data) in wavs {
-        let pcm = rage_formats::wav::read_wav(data).with_context(|| format!("cannot read {name}"))?;
-        if pcm.channels > 1 {
-            notes.push(format!("{name} has {} channels and is mixed down to mono", pcm.channels));
+    let (ids, pcms, names) = if to == WavsTo::Stream {
+        whole_stream(awc, awc_name, wavs, &mut notes)?
+    } else {
+        let names: Vec<String> = wavs.iter().map(|(n, _)| n.clone()).collect();
+        // A WAV that names no channel cannot be added: a stream has the channels it has.
+        let to = if to == WavsTo::NamedOrNew { WavsTo::Named(None) } else { to };
+        let ids = assign(awc, awc_name, &names, to)?;
+        let mut pcms = Vec::with_capacity(wavs.len());
+        for (name, data) in wavs {
+            let pcm = rage_formats::wav::read_wav(data).with_context(|| format!("cannot read {name}"))?;
+            if pcm.channels > 1 {
+                notes.push(format!("{name} has {} channels and is mixed down to mono", pcm.channels));
+            }
+            pcms.push(pcm.mixed_to_mono());
         }
-        pcms.push(pcm.mixed_to_mono());
-    }
+        (ids, pcms, names)
+    };
     let mut channels = Vec::with_capacity(ids.len());
     let mut changes = Vec::with_capacity(ids.len());
     for ((id, pcm), source) in ids.iter().zip(&pcms).zip(&names) {
@@ -136,6 +141,40 @@ fn replace_stream_channels(awc: &Awc, awc_name: &str, wavs: &[(String, Vec<u8>)]
     Ok(Replaced { data, changes, notes })
 }
 
+/// All channels of a stream from one WAV: its channels in order when it has as many as the stream, else
+/// (mixed down) the stream's only channel.
+fn whole_stream(
+    awc: &Awc,
+    awc_name: &str,
+    wavs: &[(String, Vec<u8>)],
+    notes: &mut Vec<String>,
+) -> Result<(Vec<u32>, Vec<Pcm>, Vec<String>)> {
+    let [(name, data)] = wavs else { bail!("one WAV file replaces the channels of {awc_name}, not {}", wavs.len()) };
+    let pcm = rage_formats::wav::read_wav(data).with_context(|| format!("cannot read {name}"))?;
+    let (have, want) = (usize::from(pcm.channels.max(1)), awc.sounds.len());
+    let ids: Vec<u32> = awc.sounds.iter().map(|s| s.id).collect();
+    if have == want {
+        let pcms = (0..want)
+            .map(|c| Pcm {
+                sample_rate: pcm.sample_rate,
+                channels: 1,
+                samples: pcm.samples.iter().skip(c).step_by(want).copied().collect(),
+            })
+            .collect();
+        let names = (0..want).map(|c| format!("{name} (channel {})", c + 1)).collect();
+        return Ok((ids, pcms, names));
+    }
+    if want == 1 {
+        notes.push(format!("{name} has {have} channels and is mixed down to mono"));
+        return Ok((ids, vec![pcm.mixed_to_mono()], vec![name.clone()]));
+    }
+    bail!(
+        "{name} has {have} channel{} and {awc_name} has {want}: give a WAV with {want} channels, \
+         or replace one channel from the file list",
+        if have == 1 { "" } else { "s" }
+    )
+}
+
 /// Which sounds WAV files go to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WavsTo {
@@ -146,6 +185,8 @@ pub enum WavsTo {
     Sound(u32),
     /// The sounds they are named after; a WAV that names none is added as a sound of its name.
     NamedOrNew,
+    /// Every channel of a stream from one WAV with as many channels (or a stream's only channel).
+    Stream,
 }
 
 /// The ids a file name can stand for: `0a1b2c3d.wav`, `name_0a1b2c3d.wav` (as sounds are listed and exported)
@@ -167,8 +208,10 @@ pub(crate) fn hashes_of_name(file: &str) -> (Option<u32>, u32) {
 /// The sound of `awc` a file is named after.
 fn named_id(awc: &Awc, file: &str) -> Option<u32> {
     let (by_hex, by_name) = ids_of_name(file);
+    // The channels of a stream keep all bits of their id, as they are listed.
+    let (full_hex, _) = hashes_of_name(file);
     let has = |id: &u32| awc.sounds.iter().any(|s| s.id == *id);
-    by_hex.filter(has).or_else(|| Some(by_name).filter(has))
+    full_hex.filter(has).or_else(|| by_hex.filter(has)).or_else(|| Some(by_name).filter(has))
 }
 
 /// Where a WAV that is named after no sound goes; `single`: it is the only file.
@@ -177,6 +220,7 @@ fn unnamed_to(awc: &Awc, file: &str, to: WavsTo, single: bool) -> Option<u32> {
     let (by_hex, by_name) = ids_of_name(file);
     match to {
         WavsTo::Named(selected) => selected.or_else(only).filter(|_| single),
+        WavsTo::Stream => only().filter(|_| single),
         WavsTo::NamedOrNew => Some(by_hex.unwrap_or(by_name)),
         WavsTo::Sound(_) => None,
     }

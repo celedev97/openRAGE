@@ -192,7 +192,7 @@ export component SoundWindow inherits Window {
                     Notice {
                         tone: Theme.info;
                         text: root.locked == 1 ? @tr("Streamed audio (music, radio, cutscenes) can be played and saved, but not changed yet.")
-                            : root.locked == 3 ? @tr("Streamed audio: a channel can be replaced with a WAV that is not longer than it (other sample rates are converted). Channels cannot be added or deleted.")
+                            : root.locked == 3 ? @tr("Streamed audio: Replace takes a WAV with one channel for each channel of the stream; a single channel is replaced from the file list. The audio must not be longer than the stream (other sample rates are converted). Channels cannot be added or deleted.")
                             : @tr("The sounds can be played and saved. Only those of GTA V can be changed.");
                     }
                 }

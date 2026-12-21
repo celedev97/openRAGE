@@ -63,7 +63,8 @@ pub(crate) fn offered(game: DupGame, listing: &Listing, item: &Item) -> bool {
     }
     match listing.location {
         Location::Disk(_) => {
-            matches!(item.kind, ItemKind::File | ItemKind::Archive) && !browser::is_texture_pool(&listing.vpath)
+            matches!(item.kind, ItemKind::File | ItemKind::Resource | ItemKind::Archive)
+                && !browser::is_texture_pool(&listing.vpath)
         }
         Location::Archive(..) | Location::Gta4(..) => true,
         _ => false,

@@ -421,6 +421,8 @@ fn edit(ui: &AppWindow, win: &SoundWindow, state: &Shared, action: &str) {
     let opened = audio_replace_ui::Opened { vpath: s.vpath.clone(), origin };
     let picked = usize::try_from(win.get_picked()).ok().and_then(|i| s.tracks.get(i)).map(|t| t.id);
     match (action, picked) {
+        // The player shows a stream as one track: its WAV gives all channels, one each.
+        ("replace", Some(_)) if locked == 3 => audio_replace_ui::pick_stream_replacement(ui, opened),
         ("import", _) => audio_replace_ui::pick_import(ui, opened),
         ("replace", Some(id)) => audio_replace_ui::pick_replacement(ui, opened, id),
         ("delete", Some(id)) => delete(ui, win, &opened, id),

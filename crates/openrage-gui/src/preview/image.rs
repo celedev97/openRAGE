@@ -108,6 +108,11 @@ pub(super) fn dictionary_preview(source: PreviewSource) -> Result<Shown, Preview
                 .map_err(|e| e.to_string())
                 .and_then(|r| rage_formats::ytd::parse(&r).map_err(|e| e.to_string())),
         )),
+        PreviewSource::DiskFile(path)
+            if browser::is_texture_dict(&path.to_string_lossy()) && browser::is_loose_gta5(&path) =>
+        {
+            Ok(dict_or_error(openrage_app::textures::loose_dictionary(&path).map_err(|e| format!("{e:#}"))))
+        }
         other => Err(other),
     }
 }

@@ -378,6 +378,19 @@ pub(crate) fn pick_replacement(ui: &AppWindow, opened: Opened, id: u32) {
     });
 }
 
+/// Lets the user pick a WAV for all channels of the opened stream and shows the dialog.
+pub(crate) fn pick_stream_replacement(ui: &AppWindow, opened: Opened) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let dialog = rfd::FileDialog::new().set_title("Replace the stream's channels");
+        let Some(file) = dialog.add_filter("WAV audio", &["wav", "WAV"]).pick_file() else { return };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            bring_to_front(&ui);
+            offer_opened(&ui, &opened, WavsTo::Stream, Source::Wavs(vec![file]));
+        });
+    });
+}
+
 /// Converts `file` for the sound `id` of `opened` and shows the dialog.
 pub(crate) fn replace_sound(ui: &AppWindow, opened: &Opened, id: u32, file: PathBuf) {
     offer_opened(ui, opened, WavsTo::Sound(id), Source::Wavs(vec![file]));

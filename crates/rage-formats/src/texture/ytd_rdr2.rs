@@ -7,7 +7,10 @@
 //! the game's own are laid out (measured on 69,001 of them, checked on all 88,377):
 //!
 //! * system segment: root (64 bytes), texture structures, pages info, pointer
-//!   list, names, name hashes in ascending order; blocks 16-byte aligned;
+//!   list, names, name hashes in ascending order; blocks 16-byte aligned. The
+//!   pages info is 16 bytes and 8 more for each page (the game fills them in
+//!   while loading), so it must not be smaller: with room for fewer pages the
+//!   game overwrites what follows it and stops with a RAGE error;
 //! * graphics segment: the pixels of each texture, largest first, at
 //!   multiples of 256. Each takes the space [`rdr2_reserved_blocks`] gives,
 //!   its tight rows first, then zeros;
@@ -35,6 +38,8 @@ const TEXTURE_SIZE: usize = 0xB0;
 /// Segments larger than this are made of pages of this size (the last may be smaller).
 const PAGE: usize = 0x1_0000;
 const PIXEL_ALIGN: usize = 256;
+/// Bytes of the pages info before the room for the page addresses.
+const PAGES_INFO: usize = 16;
 /// Most bytes of a segment: its size shares a 32-bit word with flags.
 const MAX_SEGMENT: usize = 0x7FFF_FFF0;
 /// Largest side of a texture (Direct3D 12).
@@ -349,7 +354,8 @@ fn write(root: &[u8], mut slots: Vec<Slot>) -> Result<Resource, ResourceError> {
     let mut system = Segment { data: Vec::new(), base: Resource::ROOT };
     system.add(16, root)?;
     let structures = system.reserve(16, slots.len() * TEXTURE_SIZE)?;
-    let pages = system.reserve(16, 16)?;
+    // The game writes the address of each page into the pages info while it loads: 8 bytes per page, after 16.
+    let pages = system.reserve(16, PAGES_INFO + 8 * (1 + usize::from(slots.iter().any(|s| !s.in_system))))?;
     let list = system.reserve(16, slots.len() * 8)?;
     let names = slots
         .iter()

@@ -253,6 +253,10 @@ pub(crate) fn debug_viewer(ui: &AppWindow) {
             v.set_paint_index(n);
             v.invoke_paint_selected(n);
         }
+        // `OPENRAGE_TEXTURE_VARIANT=<n>`: the n-th texture variant of a ped component or prop.
+        if let Ok(n) = std::env::var("OPENRAGE_TEXTURE_VARIANT") {
+            v.invoke_texture_variant_selected(n.parse().unwrap_or(0));
+        }
         // `OPENRAGE_ANIM_SEARCH=<text or .ycd path>` fills the clip dictionary results first.
         if let Ok(text) = std::env::var("OPENRAGE_ANIM_SEARCH") {
             v.invoke_anim_search(text.into());

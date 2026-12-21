@@ -826,6 +826,10 @@ msgstr "Zeilen nicht mehr umbrechen"
 msgid "Tour of this view"
 msgstr "Tour durch diese Ansicht"
 
+#: crates/openrage-ui/ui/windows/editor.slint:381
+msgid "Lines: {}"
+msgstr "Zeilen: {}"
+
 #: crates/openrage-ui/ui/windows/editor.slint:329
 msgid "Read-only until you unlock"
 msgstr "Schreibgeschützt, bis du entsperrst"
@@ -1937,6 +1941,10 @@ msgstr ""
 #: crates/openrage-ui/ui/windows/main.slint:2941
 msgid "{} textures"
 msgstr "{} Texturen"
+
+#: crates/openrage-ui/ui/windows/main.slint:2941
+msgid "Loose file, read-only"
+msgstr "Lose Datei, schreibgeschützt"
 
 #: crates/openrage-ui/ui/windows/main.slint:2941
 msgid "Particle textures"
@@ -4638,6 +4646,10 @@ msgstr "Eigene Farben"
 msgid "Livery"
 msgstr "Lackierung"
 
+#: crates/openrage-ui/ui/windows/viewer.slint:984
+msgid "Texture"
+msgstr "Textur"
+
 #: crates/openrage-ui/ui/windows/viewer.slint:1013
 msgid "Click a colour to paint a material; untick to hide it."
 msgstr ""
@@ -5067,9 +5079,33 @@ msgstr "Alle Episoden"
 msgid "Episode"
 msgstr "Episode"
 
+#: crates/openrage-ui/ui/windows/main.slint
+msgid "Format of imported pictures"
+msgstr "Format importierter Bilder"
+
+#: crates/openrage-ui/ui/windows/main.slint
+msgid "Same format"
+msgstr "Gleiches Format"
+
+#: crates/openrage-ui/ui/windows/main.slint
+msgid "Automatic"
+msgstr "Automatisch"
+
+#: crates/openrage-ui/ui/windows/main.slint
+msgid "Size of imported pictures"
+msgstr "Größe importierter Bilder"
+
+#: crates/openrage-ui/ui/windows/main.slint
+msgid "Picture size"
+msgstr "Bildgröße"
+
+#: crates/openrage-ui/ui/windows/main.slint
+msgid "Same size"
+msgstr "Gleiche Größe"
+
 #: crates/openrage-ui/ui/windows/sound.slint
-msgid "Streamed audio: a channel can be replaced with a WAV that is not longer than it (other sample rates are converted). Channels cannot be added or deleted."
-msgstr "Gestreamtes Audio: Ein Kanal lässt sich durch eine WAV-Datei ersetzen, die nicht länger ist als er (andere Abtastraten werden umgerechnet). Kanäle können nicht hinzugefügt oder gelöscht werden."
+msgid "Streamed audio: Replace takes a WAV with one channel for each channel of the stream; a single channel is replaced from the file list. The audio must not be longer than the stream (other sample rates are converted). Channels cannot be added or deleted."
+msgstr "Gestreamtes Audio: Ersetzen nimmt eine WAV-Datei mit einem Kanal für jeden Kanal des Streams; einen einzelnen Kanal ersetzt man in der Dateiliste. Das Audio darf nicht länger sein als der Stream (andere Abtastraten werden umgerechnet). Kanäle können nicht hinzugefügt oder gelöscht werden."
 
 #: crates/openrage-ui/ui/windows/main.slint
 msgid "Streamed audio. Unlock editing to replace a channel."

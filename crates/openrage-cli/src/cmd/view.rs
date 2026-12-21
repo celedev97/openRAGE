@@ -337,9 +337,13 @@ pub(crate) fn cmd_replace_stream_channels(
     for spec in specs {
         let (channel, file) = spec.split_once('=').with_context(|| format!("{spec:?}: use CHANNEL=FILE.wav"))?;
         let channel: usize = channel.trim().parse().with_context(|| format!("{channel:?} is not a channel number"))?;
-        let sound = awc.sounds.get(channel).with_context(|| {
-            format!("the stream has {} channels (0 to {}), not {channel}", awc.sounds.len(), awc.sounds.len() - 1)
+        let sound = awc.sounds.get(channel).with_context(|| match awc.sounds.len() {
+            0 => format!("the stream has no channels, not {channel}"),
+            n => format!("the stream has {n} channels (0 to {}), not {channel}", n - 1),
         })?;
+        if new.iter().any(|(c, _)| *c == channel) {
+            anyhow::bail!("channel {channel} is given twice");
+        }
         let wav = fs::read(file).with_context(|| format!("reading {file}"))?;
         let pcm = rage_formats::wav::read_wav(&wav).with_context(|| file.to_owned())?;
         let pcm = if pcm.channels > 1 {

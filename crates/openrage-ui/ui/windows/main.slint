@@ -1327,6 +1327,9 @@ export component AppWindow inherits Window {
     callback join-community();
     callback open-modding-guide();
     callback texture-add();
+    // How a picture picked for Add or Replace is stored: an index into the lists of the texture bar.
+    in-out property <int> texture-import-format;
+    in-out property <int> texture-import-size;
     callback texture-remove();
     callback cancel-task();
     callback open-setup();
@@ -1516,8 +1519,10 @@ export component AppWindow inherits Window {
     property <bool> can-trash: root.folder-on-disk && (root.file-selected >= 0 || root.marked-count > 0);
     // Something can be deleted (archive entries, a texture) or moved to the trash.
     property <bool> can-delete: (root.can-edit-sounds && (root.has-selection || root.marked-count > 0)) || (root.archive-mode && (root.entry-selected || root.marked-count > 0)) || (root.texture-mode && root.texture-selected) || root.can-trash;
-    // The open texture list belongs to a particle dictionary and cannot be changed.
+    // The open texture list belongs to a particle dictionary or a loose file and cannot be changed.
     in property <bool> textures-locked;
+    // It belongs to a loose file.
+    in property <bool> textures-loose;
     // The open texture list is a Red Dead Redemption 2 dictionary (read-only).
     /// Game whose read-only textures are shown ("" for particle textures).
     in property <string> textures-game;
@@ -2969,8 +2974,8 @@ export component AppWindow inherits Window {
                         }
                     }
                     if root.texture-mode && root.textures-locked: ContextBar {
-                        title: root.textures-game != "" ? @tr("{} textures", root.textures-game) : @tr("Particle textures");
-                        description: root.textures-game != "" ? @tr("View and extract them as DDS or PNG (changing them is not supported yet).") : @tr("The textures inside a particle dictionary: view and extract them (changing them is not supported yet).");
+                        title: root.textures-loose ? @tr("Loose file, read-only") : root.textures-game != "" ? @tr("{} textures", root.textures-game) : @tr("Particle textures");
+                        description: root.textures-loose || root.textures-game != "" ? @tr("View and extract them as DDS or PNG (changing them is not supported yet).") : @tr("The textures inside a particle dictionary: view and extract them (changing them is not supported yet).");
                         TextureExport {
                             enabled: !root.busy;
                             export(format) => { root.extract-as(format); }
@@ -2992,6 +2997,18 @@ export component AppWindow inherits Window {
                             icon: @image-url("../icons/unlock.svg");
                             colorize-icon: true;
                             clicked => { root.unlock-visible = true; }
+                        }
+                        if root.edit-mode: ComboBox {
+                            width: 140px;
+                            accessible-label: @tr("Format of imported pictures");
+                            model: [@tr("Same format"), @tr("Automatic"), "BC1 (DXT1)", "BC3 (DXT5)", "BC4", "BC5", "BC7", "RGBA"];
+                            current-index <=> root.texture-import-format;
+                        }
+                        if root.edit-mode: ComboBox {
+                            width: 140px;
+                            accessible-label: @tr("Size of imported pictures");
+                            model: [@tr("Picture size"), @tr("Same size"), "128×128", "256×256", "512×512", "1024×1024", "2048×2048"];
+                            current-index <=> root.texture-import-size;
                         }
                         if root.edit-mode: AccentButton {
                             text: @tr("Add…");

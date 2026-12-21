@@ -167,11 +167,7 @@ pub(crate) fn preview_source(
         (Location::Changes { .. }, _) => virtual_source(game_dir, item.vpath.clone().unwrap_or_default(), None, true),
         (Location::Search { query, .. }, _) => {
             let vpath = item.vpath.clone().unwrap_or_default();
-            let text = rage_index::Query::parse(query).text;
-            let query = (item.info == legend::HIT_TEXT).then(|| match rage_index::parse_hash(&text) {
-                Some(h) => format!("0x{h:08X}"),
-                None => text,
-            });
+            let query = (item.info == legend::HIT_TEXT).then(|| text_hit_query(query));
             virtual_source(game_dir, vpath, query, overlay)
         }
         (Location::Textures { dict, .. }, _) => Some(PreviewSource::Texture(Arc::clone(dict), idx)),
@@ -193,7 +189,7 @@ fn modded_dir(listing: &Listing, item: &Item, dir: &Path, game_dir: &Option<Path
 fn disk_source(dir: &Path, item: &Item) -> Option<PreviewSource> {
     match item.kind {
         ItemKind::Archive => Some(PreviewSource::DiskArchive(dir.join(&item.name))),
-        ItemKind::File => Some(PreviewSource::DiskFile(dir.join(&item.name))),
+        ItemKind::File | ItemKind::Resource => Some(PreviewSource::DiskFile(dir.join(&item.name))),
         _ => None,
     }
 }
@@ -530,6 +526,37 @@ fn resolve_job_source(source: PreviewSource, keys: &Option<Arc<GtaVKeys>>) -> Fo
 
 fn matching_line(source: &PreviewSource, query: &str) -> Option<String> {
     rage_index::snippet(&rage_index::node_text(&hit::source_node(source)?)?, query)
+}
+
+/// What a search looks for in the text of a file: the query without its operators, a hash in the form metadata
+/// names it by.
+pub(crate) fn text_hit_query(query: &str) -> String {
+    let text = rage_index::Query::parse(query).text;
+    match rage_index::parse_hash(&text) {
+        Some(h) => format!("0x{h:08X}"),
+        None => text,
+    }
+}
+
+/// Where a text hit has what was searched for, in the file its preview shows: `line 12 · 3 matches`, the line
+/// being the one the preview names. `None` for a file that cannot be read or does not have the text as typed.
+pub(crate) fn hit_match_note(
+    game_dir: &Path,
+    vpath: &str,
+    query: &str,
+    keys: Option<Arc<GtaVKeys>>,
+    overlay: bool,
+) -> Option<String> {
+    let source = hit::resolve(game_dir, vpath, keys, overlay)?.source?;
+    let text = rage_index::node_text(&hit::source_node(&source)?)?;
+    Some(match_note(&text, rage_index::locate(&text, query)?))
+}
+
+/// The line and the number of matches; a text of one line (GTA VI metadata is indexed as its words) only has
+/// its matches counted.
+fn match_note(text: &str, found: rage_index::TextMatch) -> String {
+    let matches = if found.count == 1 { "1 match".to_owned() } else { format!("{} matches", found.count) };
+    if text.trim_end().contains('\n') { format!("line {} · {matches}", found.line) } else { matches }
 }
 
 /// Loads a job's preview in the worker and shows it, unless a newer selection superseded it.

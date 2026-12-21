@@ -236,7 +236,7 @@ pub fn render_image(
 ) -> Option<(slint::Image, slint::ModelRc<crate::GizmoAxis>)> {
     let Shot { skin, grid, size: (w, h) } = shot;
     let mut look = model.look.read().ok()?.clone();
-    let (lo, hi) = openrage_app::render::bounds(&model.loaded, &look.parts)?;
+    let (lo, hi) = crate::model_ui::standing_bounds(&model.loaded, &look.parts)?;
     let camera = camera(lo, hi);
     let lines = if grid { crate::grid::lines(lo, hi) } else { Vec::new() };
     let meshes = openrage_app::render::posed_meshes(&model.loaded, &look, skin);
@@ -271,8 +271,10 @@ fn lifted_overlay(
         overlay.extend(skeleton_lines(skeleton));
     }
     let lift = camera.radius * LIFT;
+    let standing = model.loaded.standing();
     for v in &mut overlay {
-        v.pos = std::array::from_fn(|k| v.pos[k] - camera.forward[k] * lift);
+        let pos = rage_formats::math::transform_point(&standing, v.pos);
+        v.pos = std::array::from_fn(|k| pos[k] - camera.forward[k] * lift);
     }
     overlay
 }

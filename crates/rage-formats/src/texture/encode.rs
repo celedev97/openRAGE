@@ -113,6 +113,10 @@ pub fn texture_from_pixels(
     opts: &EncodeOptions,
 ) -> Result<Texture, ResourceError> {
     let (nw, nh) = opts.size.unwrap_or((width, height));
+    // The game needs block compressed textures in whole blocks of 4×4 pixels.
+    // (A side too large to round up is as much an error as one past the limit.)
+    let whole = |side: u32| side.checked_next_multiple_of(4).unwrap_or(u32::MAX);
+    let (nw, nh) = if opts.codec == Codec::Rgba8 { (nw, nh) } else { (whole(nw), whole(nh)) };
     if [width, height, nw, nh].iter().any(|&v| v == 0 || v > MAX_SIZE) || rgba.len() != (width * height * 4) as usize {
         return Err(bad(format!("texture {name}: {width}×{height} to {nw}×{nh} with {} bytes of pixels", rgba.len())));
     }
@@ -288,10 +292,29 @@ mod tests {
 
     #[test]
     fn levels_can_be_limited_and_odd_sizes_work() {
-        let opts = EncodeOptions { levels: Some(2), codec: Codec::Bc3, ..Default::default() };
+        let opts = EncodeOptions { levels: Some(2), codec: Codec::Rgba8, ..Default::default() };
         let t = texture_from_pixels("odd", 30, 18, &picture(30, 18, 255), &opts).unwrap();
         assert_eq!((t.width, t.height, t.levels), (30, 18, 2));
         assert_eq!(t.data.len(), t.expected_size().unwrap());
+    }
+
+    #[test]
+    fn block_compressed_sizes_are_rounded_up_to_whole_blocks() {
+        for codec in [Codec::Auto, Codec::Bc1, Codec::Bc3, Codec::Bc4, Codec::Bc5, Codec::Bc7] {
+            let opts = EncodeOptions { codec, ..Default::default() };
+            let t = texture_from_pixels("odd", 30, 18, &picture(30, 18, 255), &opts).unwrap();
+            assert_eq!((t.width, t.height), (32, 20), "{codec:?}");
+            assert_eq!(t.data.len(), t.expected_size().unwrap());
+        }
+        let opts = EncodeOptions { codec: Codec::Bc3, size: Some((300, 201)), ..Default::default() };
+        let t = texture_from_pixels("odd", 8, 8, &picture(8, 8, 255), &opts).unwrap();
+        assert_eq!((t.width, t.height), (300, 204));
+    }
+
+    #[test]
+    fn a_size_too_large_to_round_up_is_an_error() {
+        let opts = EncodeOptions { codec: Codec::Bc1, size: Some((u32::MAX - 1, 8)), ..Default::default() };
+        assert!(texture_from_pixels("huge", 8, 8, &picture(8, 8, 255), &opts).is_err());
     }
 
     #[test]

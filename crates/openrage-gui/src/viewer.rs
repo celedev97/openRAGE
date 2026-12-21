@@ -114,7 +114,7 @@ impl State {
     fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
         let m = self.model()?;
         let look = m.look.read().ok()?;
-        render::bounds(&m.loaded, &look.parts)
+        crate::model_ui::standing_bounds(&m.loaded, &look.parts)
     }
 
     fn camera(&self, lo: [f32; 3], hi: [f32; 3]) -> Camera {
@@ -448,6 +448,8 @@ fn wire_options(win: &ViewerWindow, state: &SharedState) {
     win.set_help_rows(ModelRc::new(VecModel::from(options::help_rows())));
     if let Content::Model(m) = &state.borrow().content {
         win.set_added_textures(ModelRc::new(VecModel::from(textures::names(m))));
+        win.set_texture_variants(ModelRc::new(VecModel::from(textures::variants(m))));
+        win.set_texture_variant_index(m.loaded.variant as i32);
     }
     let (w, s) = (win.as_weak(), Rc::clone(state));
     win.on_options_changed(move || render(&w, &s));
@@ -462,6 +464,8 @@ fn wire_options(win: &ViewerWindow, state: &SharedState) {
     win.on_add_texture(move || textures::pick_and_add(&w, &s));
     let (w, s) = (win.as_weak(), Rc::clone(state));
     win.on_remove_texture(move |name| textures::remove(&w, &s, &name));
+    let (w, s) = (win.as_weak(), Rc::clone(state));
+    win.on_texture_variant_selected(move |n| textures::choose_variant(&w, &s, n.max(0) as usize));
 }
 
 /// Showing and hiding parts, and the outfit of a ped.

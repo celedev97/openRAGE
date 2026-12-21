@@ -274,6 +274,11 @@ fn an_exported_container_imports_onto_itself_unchanged() {
 
 /// A GTA V stream of two ADPCM channels (ids 0x200 and 0x201, 48 kHz, 4088 samples each) in one block.
 fn adpcm_stream(first: &[i16], second: &[i16]) -> Awc {
+    adpcm_stream_from(0x200, first, second)
+}
+
+/// A stream of two channels with the ids `first_id` and the one after it.
+fn adpcm_stream_from(first_id: u32, first: &[i16], second: &[i16]) -> Awc {
     use rage_formats::awc::{CHUNK_STREAM_FORMAT, encode_adpcm};
     let block_size = 2048 * 3;
     let mut format = Vec::new();
@@ -282,7 +287,7 @@ fn adpcm_stream(first: &[i16], second: &[i16]) -> Awc {
     }
     for c in 0..2u32 {
         let mut entry = [0u8; 16];
-        entry[0..4].copy_from_slice(&(0x200 + c).to_le_bytes());
+        entry[0..4].copy_from_slice(&(first_id + c).to_le_bytes());
         entry[4..8].copy_from_slice(&4088u32.to_le_bytes());
         entry[10..12].copy_from_slice(&48000u16.to_le_bytes());
         entry[12] = 4;
@@ -385,4 +390,38 @@ fn a_stereo_wav_is_mixed_down_for_a_stream_channel() {
     let back = Awc::parse(out.data, None).unwrap().decode_stream().unwrap();
     let level = back.samples.iter().skip(1).step_by(2).nth(900).copied().unwrap();
     assert!((i32::from(level) - 2000).abs() < 200, "{level}");
+}
+
+#[test]
+fn a_stereo_wav_gives_a_stream_one_channel_each() {
+    let awc = adpcm_stream(&tone(4088, 50), &tone(4088, 80));
+    let both: Vec<i16> = (0..1000).flat_map(|_| [6000, -2000]).collect();
+    let out = replace_with_wavs(&awc, "music.awc", &[wav("x.wav", 2, 48000, &both)], WavsTo::Stream).unwrap();
+    let ids: Vec<u32> = out.changes.iter().map(|c| c.id).collect();
+    assert_eq!(ids, [0x200, 0x201]);
+    assert_eq!(out.changes[1].source, "x.wav (channel 2)");
+    let back = Awc::parse(out.data, None).unwrap().decode_stream().unwrap();
+    let at = |c: usize| back.samples.iter().skip(c).step_by(2).nth(900).copied().unwrap();
+    assert!((i32::from(at(0)) - 6000).abs() < 300, "{}", at(0));
+    assert!((i32::from(at(1)) + 2000).abs() < 300, "{}", at(1));
+}
+
+#[test]
+fn a_wav_for_a_whole_stream_has_its_number_of_channels() {
+    let awc = adpcm_stream(&tone(4088, 50), &tone(4088, 80));
+    let err = replace_with_wavs(&awc, "music.awc", &[wav("x.wav", 1, 48000, &[1, 2])], WavsTo::Stream).unwrap_err();
+    assert!(err.to_string().contains("x.wav has 1 channel and music.awc has 2"), "{err}");
+    let two = [wav("a.wav", 2, 48000, &[1, 2]), wav("b.wav", 2, 48000, &[1, 2])];
+    let err = replace_with_wavs(&awc, "music.awc", &two, WavsTo::Stream).unwrap_err();
+    assert!(err.to_string().contains("one WAV file replaces the channels"), "{err}");
+}
+
+#[test]
+fn a_wav_named_after_a_stream_channel_with_high_bits_goes_to_it() {
+    let awc = adpcm_stream_from(0xE000_0200, &tone(4088, 50), &tone(4088, 80));
+    assert_eq!(awc.sounds[1].id, 0xE000_0201, "stream channels keep all bits of their id");
+    let out =
+        replace_with_wavs(&awc, "music.awc", &[wav("e0000201.wav", 1, 48000, &tone(3000, 30))], WavsTo::Named(None))
+            .unwrap();
+    assert_eq!(out.changes[0].id, 0xE000_0201);
 }

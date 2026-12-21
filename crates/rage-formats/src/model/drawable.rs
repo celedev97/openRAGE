@@ -439,7 +439,7 @@ impl Shader {
 
 /// Whether a texture's name says it is a map of something other than colour
 /// (normals, specular, dirt, …): `wall_n`, `wall_nm`, `brick_nrm02`, `door_spec`.
-fn named_like_a_map(name: &str) -> bool {
+pub fn named_like_a_map(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     // A number after the kind of map: `wall_n2`, `wall_nrm_01`.
     let stem = n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');

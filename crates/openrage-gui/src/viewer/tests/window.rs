@@ -319,3 +319,17 @@ fn only_a_texture_offers_the_export_to_dds() {
     fill_window(&h.main, &h.win, labels(), &Content::Image(slint::Image::default(), texture));
     assert!(h.win.get_can_export_dds());
 }
+
+#[test]
+fn a_variant_that_cannot_be_read_leaves_the_worn_one_chosen() {
+    let mut preview = model(&[("hat_000", "")], Vec::new(), None);
+    let loaded = &mut std::sync::Arc::get_mut(&mut preview).unwrap().loaded;
+    loaded.variants = ["a", "b"].map(|l| (l.to_owned(), format!("hat_diff_000_{l}.ytd"))).to_vec();
+    let h = harness(Content::Model(preview));
+    wire_options(&h.win, &h.state);
+    assert_eq!(h.win.get_texture_variants().iter().collect::<Vec<_>>(), ["a", "b"]);
+    h.win.set_texture_variant_index(1);
+    h.win.invoke_texture_variant_selected(1);
+    assert_eq!(h.win.get_texture_variant_index(), 0);
+    assert!(!h.win.get_texture_status().is_empty());
+}

@@ -42,6 +42,9 @@ pub(crate) fn load_ytd(
         Node::ArchiveFile(rpf, id) => gta5_ytd(&rpf, id, path),
         Node::Rpf8File(rpf, i) => rdr2_ytd(&rpf, i),
         Node::Gta4File(a, id) => gta4_ytd(&a, id, path),
+        Node::PlainFile(p) if openrage_app::textures::is_loose_resource(&p) => {
+            openrage_app::textures::loose_dictionary(&p)
+        }
         // An RDR2 dictionary replaced in lml/replace (an RSC8 file).
         Node::PlainFile(p) => rsc8_ytd(&p, path),
         Node::Rpf9File(rpf, i) => openrage_app::textures::gta6_dictionary(&rpf, i),
@@ -129,22 +132,84 @@ pub(crate) fn cmd_textures(
     Ok(())
 }
 
+/// The `--set` and `--remove` arguments of `openrage textures`.
+pub(crate) struct TextureEdits<'a> {
+    pub(crate) sets: &'a [String],
+    pub(crate) removes: &'a [String],
+}
+
+/// How `--set` pictures become textures.
+pub(crate) struct PictureOptions {
+    pub(crate) format: Option<String>,
+    pub(crate) size: Option<String>,
+    pub(crate) mips: Option<u32>,
+    pub(crate) srgb: Option<bool>,
+}
+
+impl PictureOptions {
+    fn import_options(&self) -> Result<openrage_app::textures::ImportOptions> {
+        use openrage_app::textures::{ImportOptions, ImportSize};
+        let codec = match &self.format {
+            None => None,
+            Some(f) => Some(
+                rage_formats::texture::encode::Codec::from_name(f)
+                    .with_context(|| format!("--format {f}: use auto, bc1, bc3 (dxt5), bc4, bc5, bc7 or rgba"))?,
+            ),
+        };
+        let size = match &self.size {
+            None => None,
+            Some(s) => Some(ImportSize::parse(s).with_context(|| format!("--size {s}: write it as 256x128 or same"))?),
+        };
+        Ok(ImportOptions { codec, size, levels: self.mips, srgb: self.srgb })
+    }
+}
+
 pub(crate) fn cmd_edit_textures(
     game_dir: &Path,
     path: &str,
-    sets: &[String],
-    removes: &[String],
+    edits: TextureEdits<'_>,
+    pictures: &PictureOptions,
+    save: Option<&Path>,
     keys: Option<Arc<GtaVKeys>>,
 ) -> Result<()> {
     use rage_formats::ytd_write::Edit;
-    let mut edits = Vec::new();
-    for s in sets {
-        let (name, file) = s.split_once('=').context("--set expects name=file.dds")?;
-        edits.push(Edit::Set(openrage_app::textures::texture_from_dds(name, Path::new(file))?));
+    let import = pictures.import_options()?;
+    let existing = if edits.sets.is_empty() {
+        None
+    } else {
+        load_ytd(game_dir, path, keys.clone())
+            .inspect_err(|e| {
+                eprintln!("warning: cannot read {path} ({e:#}); format and colour space come from the options only");
+            })
+            .ok()
+    };
+    let mut list = Vec::new();
+    for s in edits.sets {
+        let (name, file) = s.split_once('=').context("--set expects name=file")?;
+        let old = existing.as_ref().and_then(|d| d.textures.iter().find(|t| t.name.eq_ignore_ascii_case(name)));
+        let texture = openrage_app::textures::texture_from_file(name, Path::new(file), &import, old)?;
+        if !file.to_ascii_lowercase().ends_with(".dds") {
+            outln!(
+                "{name}: {}×{} {} with {} mip levels ({})",
+                texture.width,
+                texture.height,
+                texture.format.name(),
+                texture.levels,
+                human(texture.data.len() as u64)
+            );
+        }
+        list.push(Edit::Set(texture));
     }
-    edits.extend(removes.iter().map(|r| Edit::Remove(r.clone())));
+    list.extend(edits.removes.iter().map(|r| Edit::Remove(r.clone())));
     let started = Instant::now();
-    let (result, written) = openrage_app::textures::edit_textures(game_dir, keys, path, &edits)?;
+    let (result, written) = match save {
+        Some(file) => {
+            let result = openrage_app::textures::edited(game_dir, keys, path, &list)?;
+            fs::write(file, &result.file).with_context(|| format!("writing {}", file.display()))?;
+            (result, file.to_path_buf())
+        }
+        None => openrage_app::textures::edit_textures(game_dir, keys, path, &list)?,
+    };
     outln!(
         "{}: {} replaced/added ({} new), {} removed — {}",
         path,
@@ -158,7 +223,11 @@ pub(crate) fn cmd_edit_textures(
             (false, false) => "dictionary rebuilt",
         }
     );
-    outln!("Written to {} ({:.1}s)", written.display(), started.elapsed().as_secs_f32());
+    if save.is_some() {
+        outln!("Saved {} ({}); the game was not changed.", written.display(), human(result.file.len() as u64));
+    } else {
+        outln!("Written to {} ({:.1}s)", written.display(), started.elapsed().as_secs_f32());
+    }
     Ok(())
 }
 

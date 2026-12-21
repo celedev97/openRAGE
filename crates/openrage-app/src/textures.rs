@@ -1,5 +1,6 @@
 //! Replacing, adding and removing textures of a dictionary inside the game.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -45,6 +46,36 @@ fn edit_node(node: Node, vpath: &str, edits: &[Edit]) -> Result<EditResult> {
 
 fn not_in_archive(vpath: &str) -> String {
     format!("{vpath} is not a file inside an archive")
+}
+
+/// Largest loose resource that is read.
+const MAX_LOOSE_BYTES: u64 = 512 << 20;
+
+/// Whether `path` is a GTA V resource lying loose on disk (as in a FiveM `stream` folder).
+pub fn is_loose_resource(path: &Path) -> bool {
+    let mut magic = [0u8; 4];
+    // Opening a pipe would wait for its other end.
+    path.is_file() && std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut magic)).is_ok() && &magic == b"RSC7"
+}
+
+/// Reads a loose GTA V resource. Pipes and devices, which may never end, are refused.
+pub(crate) fn loose_resource(path: &Path) -> Result<rage_resource::Resource> {
+    let meta = std::fs::metadata(path)?;
+    anyhow::ensure!(meta.is_file(), "{} is not a file", path.display());
+    anyhow::ensure!(meta.len() <= MAX_LOOSE_BYTES, "{} is too large", path.display());
+    let mut data = Vec::new();
+    std::fs::File::open(path)?.take(MAX_LOOSE_BYTES).read_to_end(&mut data)?;
+    Ok(rage_resource::Resource::from_rsc7(&data)?)
+}
+
+/// The textures of a loose GTA V `.ytd`, or those inside a loose model.
+pub fn loose_dictionary(path: &Path) -> Result<rage_formats::ytd::TextureDictionary> {
+    let name = path.to_string_lossy();
+    let res = loose_resource(path)?;
+    if gta5_model_ext(&name).is_some() {
+        return gta5_model_textures(&res, &name).with_context(|| format!("{name} has no textures of its own"));
+    }
+    Ok(rage_formats::ytd::parse(&res)?)
 }
 
 /// GTA IV (.wtd): an RSC5 resource inside an image archive.
@@ -151,6 +182,131 @@ fn describe(vpath: &str, edits: &[Edit]) -> String {
 pub fn texture_from_dds(name: &str, path: &Path) -> Result<rage_formats::texture::Texture> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     rage_formats::dds::from_dds(name, &bytes).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+}
+
+/// How a picture becomes a texture ([`texture_from_file`]); what is not set
+/// follows the texture it replaces, or the picture itself.
+#[derive(Debug, Clone, Default)]
+pub struct ImportOptions {
+    /// The storage format; by default the one of the texture being replaced
+    /// (BC1 or BC3 for a new texture, by its transparency).
+    pub codec: Option<rage_formats::texture::encode::Codec>,
+    /// The size to resize to; by default the picture's own.
+    pub size: Option<ImportSize>,
+    /// Mip levels; by default the whole chain.
+    pub levels: Option<u32>,
+    /// Colour (sRGB) or data texture; by default as the texture being replaced (new ones: data).
+    pub srgb: Option<bool>,
+}
+
+/// The size a picture is resized to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportSize {
+    Pixels(u32, u32),
+    /// The size of the texture being replaced.
+    Same,
+}
+
+impl ImportSize {
+    /// `256x128`, or `same` for the size of the texture being replaced.
+    pub fn parse(text: &str) -> Option<Self> {
+        if text.eq_ignore_ascii_case("same") {
+            return Some(Self::Same);
+        }
+        let (w, h) = text.split_once(['x', 'X'])?;
+        Some(Self::Pixels(w.trim().parse().ok()?, h.trim().parse().ok()?))
+    }
+}
+
+/// The texture named `name` of the dictionary (or model) at `vpath`, as the
+/// game sees it; `None` if there is none or the dictionary cannot be read.
+pub fn existing_texture(
+    game_dir: &Path,
+    keys: Option<Arc<GtaVKeys>>,
+    vpath: &str,
+    name: &str,
+) -> Option<rage_formats::texture::Texture> {
+    let (node, _) = rage_mods::resolve(game_dir, vpath, keys).ok()?;
+    let dict = dictionary_of(node, vpath)?;
+    dict.textures.into_iter().find(|t| t.name.eq_ignore_ascii_case(name))
+}
+
+fn dictionary_of(node: Node, vpath: &str) -> Option<rage_formats::ytd::TextureDictionary> {
+    match node {
+        Node::Rpf8File(rpf, i) => rpf8_dictionary(&rpf, i),
+        Node::PlainFile(path) => plain_dictionary(&path),
+        Node::Gta4File(archive, id) => {
+            gta4_dictionary(&rage_resource::Resource::from_rsc5(&archive.read(id).ok()?).ok()?, vpath)
+        }
+        Node::ArchiveFile(rpf, id) => gta5_dictionary(&rpf.read_resource(id).ok()?, vpath),
+        _ => None,
+    }
+}
+
+fn rpf8_dictionary(rpf: &rage_rpf::rpf8::Rpf8, index: usize) -> Option<rage_formats::ytd::TextureDictionary> {
+    rdr2_dictionary(&rpf.read_resource(rpf.entries()?.get(index)?).ok()?)
+}
+
+fn plain_dictionary(path: &Path) -> Option<rage_formats::ytd::TextureDictionary> {
+    rdr2_dictionary(&rage_rpf::rpf8::parse_resource_file(&std::fs::read(path).ok()?)?)
+}
+
+fn rdr2_dictionary(res: &rage_resource::Resource) -> Option<rage_formats::ytd::TextureDictionary> {
+    rage_formats::ytd::parse_rdr2(res).ok()
+}
+
+fn gta4_dictionary(res: &rage_resource::Resource, vpath: &str) -> Option<rage_formats::ytd::TextureDictionary> {
+    if is_gta4_model(vpath) { gta4_model_textures(res) } else { rage_formats::ytd::parse_gta4(res).ok() }
+}
+
+fn gta5_dictionary(res: &rage_resource::Resource, vpath: &str) -> Option<rage_formats::ytd::TextureDictionary> {
+    if gta5_model_ext(vpath).is_some() { gta5_model_textures(res, vpath) } else { rage_formats::ytd::parse(res).ok() }
+}
+
+/// Whether a new texture of this name holds colour (stored as sRGB): normal and material maps, which the
+/// game names `_nm`, `_n`, `_ma` and `_mb`, hold data and stay linear.
+fn srgb_by_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !["_nm", "_n", "_ma", "_mb"].iter().any(|suffix| name.ends_with(suffix))
+}
+
+/// A texture for the dictionary under `name` from a picture file (PNG, JPEG,
+/// TGA, BMP, GIF, WebP) or a DDS file (taken as it is, `options` do not
+/// apply). `existing` is the texture of that name the dictionary has, if any.
+pub fn texture_from_file(
+    name: &str,
+    path: &Path,
+    options: &ImportOptions,
+    existing: Option<&rage_formats::texture::Texture>,
+) -> Result<rage_formats::texture::Texture> {
+    use rage_formats::texture::encode::{Codec, EncodeOptions, texture_from_pixels};
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")) {
+        return texture_from_dds(name, path);
+    }
+    let picture = image::open(path).with_context(|| format!("reading {}", path.display()))?.to_rgba8();
+    let size = match options.size {
+        None => None,
+        Some(ImportSize::Pixels(w, h)) => Some((w, h)),
+        Some(ImportSize::Same) => Some(
+            existing
+                .map(|t| (t.width, t.height))
+                .context("the dictionary has no texture of that name to take the size from: pick a size")?,
+        ),
+    };
+    let codec = options.codec.or_else(|| existing.and_then(|t| Codec::for_format(t.format))).unwrap_or(Codec::Auto);
+    let encode = EncodeOptions {
+        codec,
+        srgb: options.srgb.unwrap_or_else(|| existing.map_or_else(|| srgb_by_name(name), |t| t.format.is_srgb())),
+        size,
+        levels: options.levels,
+        usage: 0,
+    };
+    let mut texture = texture_from_pixels(name, picture.width(), picture.height(), picture.as_raw(), &encode)
+        .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+    if let Some(old) = existing {
+        texture.usage = old.usage;
+    }
+    Ok(texture)
 }
 
 /// Whether a model edit failed only because the model's pages have no room.

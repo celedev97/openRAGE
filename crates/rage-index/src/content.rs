@@ -280,10 +280,8 @@ impl Gxt<'_> {
 /// case-insensitive), shortened.
 /// Names and hashes (`0x1234ABCD`) are also found as `hash_1234ABCD`.
 pub fn snippet(text: &str, query: &str) -> Option<String> {
-    let query = query.trim();
-    let terms: Vec<String> = query.split_whitespace().map(|t| t.trim_matches('"').to_lowercase()).collect();
-    let line = best_line(text, &terms).or_else(|| hashed_line(text, query))?;
-    let line = line.trim();
+    let (_, line) = found_line(text, query)?;
+    let line = text.lines().nth(line)?.trim();
     Some(if line.chars().count() > 200 {
         format!("{}…", line.chars().take(200).collect::<String>())
     } else {
@@ -291,14 +289,46 @@ pub fn snippet(text: &str, query: &str) -> Option<String> {
     })
 }
 
-/// The first line with the most of `terms` (lowercase) in it.
-fn best_line<'t>(text: &'t str, terms: &[String]) -> Option<&'t str> {
+/// Where the terms of a search occur in a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextMatch {
+    /// The number of the line [`snippet`] shows, counted from 1.
+    pub line: usize,
+    /// How many times the terms occur in the whole text.
+    pub count: usize,
+}
+
+/// The line [`snippet`] shows for the query and how often its terms occur in
+/// `text` (case-insensitive, also inside longer words, as the line is chosen).
+pub fn locate(text: &str, query: &str) -> Option<TextMatch> {
+    let (terms, line) = found_line(text, query)?;
+    let lower = text.to_lowercase();
+    let count = terms.iter().filter(|t| !t.is_empty()).map(|t| lower.matches(t.as_str()).count()).sum();
+    Some(TextMatch { line: line + 1, count })
+}
+
+/// What the query is found as in `text` (its terms in lower case, or its hash
+/// in the form metadata names it) and the index of the line that has the most
+/// of that.
+fn found_line(text: &str, query: &str) -> Option<(Vec<String>, usize)> {
+    let query = query.trim();
+    let terms: Vec<String> = query.split_whitespace().map(|t| t.trim_matches('"').to_lowercase()).collect();
+    if let Some(line) = best_line(text, &terms) {
+        return Some((terms, line));
+    }
+    let hashed = hashed_terms(query)?;
+    let line = best_line(text, &hashed)?;
+    Some((hashed, line))
+}
+
+/// The index of the first line with the most of `terms` (lowercase) in it.
+fn best_line(text: &str, terms: &[String]) -> Option<usize> {
     let mut best = (0, None);
-    for line in text.lines() {
+    for (i, line) in text.lines().enumerate() {
         let lower = line.to_lowercase();
         let found = terms.iter().filter(|t| !t.is_empty() && lower.contains(t.as_str())).count();
         if found > best.0 {
-            best = (found, Some(line));
+            best = (found, Some(i));
         }
         if found == terms.len() {
             break;
@@ -307,12 +337,16 @@ fn best_line<'t>(text: &'t str, terms: &[String]) -> Option<&'t str> {
     best.1
 }
 
-/// The line with the query as a hash: a `0x1234ABCD` hash, or the hash of
-/// the query as a name.
-fn hashed_line<'t>(text: &'t str, query: &str) -> Option<&'t str> {
+/// The query as a hash: a `0x1234ABCD` hash, or the hash of the query as a
+/// name (one term for a name in lower case, whose two hashes are the same).
+fn hashed_terms(query: &str) -> Option<Vec<String>> {
     match query.strip_prefix("0x") {
-        Some(hash) if hash.len() == 8 => best_line(text, &[format!("hash_{}", hash.to_lowercase())]),
-        _ => best_line(text, &hashed_names(query)?),
+        Some(hash) if hash.len() == 8 => Some(vec![format!("hash_{}", hash.to_lowercase())]),
+        _ => hashed_names(query).map(|names| {
+            let mut terms = Vec::from(names);
+            terms.dedup();
+            terms
+        }),
     }
 }
 
@@ -427,6 +461,25 @@ mod tests {
             assert_eq!(snippet(text, query).as_deref(), Some("<hash_B779A091/>"));
         }
         assert_eq!(snippet(text, "0x"), None);
+    }
+
+    #[test]
+    fn locates_the_line_of_the_snippet_and_counts_the_terms() {
+        let text = "a gun\nthe Gun of A\nno more guns";
+        // The line with the most of the terms, as the snippet; every term counted in the whole text.
+        assert_eq!(locate(text, "gun"), Some(TextMatch { line: 1, count: 3 }));
+        assert_eq!(locate(text, "of gun"), Some(TextMatch { line: 2, count: 4 }));
+        assert_eq!(locate("x\r\n\r\n  <b>Pistol</b>\r\n", "pistol"), Some(TextMatch { line: 3, count: 1 }));
+        assert_eq!(locate(text, "rifle"), None);
+        assert_eq!(locate("", "gun"), None);
+        assert_eq!(locate(text, "  "), None);
+    }
+
+    #[test]
+    fn locates_a_name_by_its_hash() {
+        let text = "<a/>\n<hash_B779A091/>\n<hash_B779A091/>";
+        assert_eq!(locate(text, "0xB779A091"), Some(TextMatch { line: 2, count: 2 }));
+        assert_eq!(locate(text, "adder"), Some(TextMatch { line: 2, count: 2 }));
     }
 
     #[test]

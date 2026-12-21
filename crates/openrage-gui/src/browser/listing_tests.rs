@@ -385,3 +385,17 @@ fn listing_a_texture_pool_that_is_not_a_pool_fails() {
     );
     assert!(matches!(error(list(s.path(), "a/pool.ttpf/000000-000063", None, false)), RpfError::BadResource { .. }));
 }
+
+#[test]
+fn a_loose_gta5_dictionary_opens_like_one_in_an_archive() {
+    let s = game_folder();
+    s.write("game/stream/hat.ytd", &ytd_bytes());
+    s.write("game/stream/fake.ytd", b"not a resource");
+    let (l, _) = list_in(&game_path(&s), "stream");
+    assert_eq!(find(&l, "hat.ytd").kind, ItemKind::Resource);
+    assert_eq!(find(&l, "fake.ytd").kind, ItemKind::File);
+    let (l, _) = list_in(&game_path(&s), "stream/hat.ytd");
+    assert!(matches!(l.location, Location::Textures { read_only: true, .. }));
+    assert!(is_loose_textures(&l));
+    assert_eq!(names(&l), ["alpha", "beta"]);
+}

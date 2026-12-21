@@ -353,6 +353,9 @@ pub(crate) enum Command {
         /// Instead of only reading files, parse every clip dictionary (.ycd; GTA VI .#cd) and evaluate its frames.
         #[arg(long, conflicts_with_all = ["textures", "models", "text", "meta", "audio"])]
         anims: bool,
+        /// Instead of only reading files, read every collision file (.ybn); with --list, one line of counts per file.
+        #[arg(long, conflicts_with_all = ["textures", "models", "text", "meta", "audio", "anims"])]
+        collisions: bool,
     },
     /// Show facts about a Scaleform movie (.gfx) or a Bink video (.bik, .bk2).
     Media {
@@ -534,8 +537,10 @@ pub(crate) enum Command {
         replace: Vec<PathBuf>,
         /// GTA V streams (music, radio, cutscenes): give a channel the audio of a WAV file, as
         /// `CHANNEL=FILE.wav` (repeatable; channels count from 0, as `openrage audio` lists them).
-        /// The WAV is mono, 16-bit, at the channel's sample rate and not longer than the channel; a
-        /// shorter one is followed by silence. The other channels stay as they are.
+        /// A WAV with several channels is mixed down to mono, and another sample rate is converted to
+        /// the channel's (8-, 16-, 24- and 32-bit PCM and 32-bit float are read). It must not be
+        /// longer than the channel; a shorter one is followed by silence. Each channel is given once;
+        /// the other channels stay as they are.
         #[arg(long, value_name = "CHANNEL=WAV", group = "replace_any", conflicts_with_all = ["export", "entries", "find", "entry"])]
         replace_channel: Vec<String>,
         /// With --replace or --replace-channel: write the changed file here and leave the game alone.
@@ -580,13 +585,35 @@ pub(crate) enum Command {
         /// Export PNG images instead of DDS (top mip level only).
         #[arg(long)]
         png: bool,
-        /// Replace or add a texture from a DDS file: `name=file.dds` (repeatable).
-        /// The changed dictionary is written into the mods folder, like OpenIV.
-        #[arg(long = "set", value_name = "NAME=DDS")]
+        /// Replace or add a texture from a picture (PNG, JPEG, TGA, BMP, WebP) or a DDS file: `name=file` (repeatable).
+        /// A picture is resized (--size), given mip levels and compressed (--format); a DDS file is used as it is.
+        /// The changed dictionary is written into the mods folder, like OpenIV, unless --save is given.
+        #[arg(long = "set", value_name = "NAME=FILE")]
         sets: Vec<String>,
         /// Remove a texture (repeatable); also written into the mods folder.
         #[arg(long = "remove", value_name = "NAME")]
         removes: Vec<String>,
+        /// Write the changed dictionary to this file (a resource file, e.g. for a stream folder) and leave the game
+        /// and its mods folder alone.
+        #[arg(long, value_name = "FILE")]
+        save: Option<PathBuf>,
+        /// How pictures are stored: auto (BC1, or BC3 with transparency), bc1, bc3 (dxt5), bc4, bc5, bc7 or rgba.
+        /// Default: the format of the texture being replaced, else auto.
+        #[arg(long, value_name = "FORMAT")]
+        format: Option<String>,
+        /// Resize pictures to WIDTHxHEIGHT, or `same` for the size of the texture being replaced.
+        /// Default: the picture's own size.
+        #[arg(long, value_name = "WxH")]
+        size: Option<String>,
+        /// Mip levels of pictures. Default: all, down to 4 pixels.
+        #[arg(long, value_name = "N")]
+        mips: Option<u32>,
+        /// Store pictures as colour (sRGB) textures; default: as the texture being replaced.
+        #[arg(long, conflicts_with = "linear")]
+        srgb: bool,
+        /// Store pictures as data (linear) textures, e.g. normal maps.
+        #[arg(long)]
+        linear: bool,
     },
     /// Build or update the search index (only changed archives are re-read).
     Index,

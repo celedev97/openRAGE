@@ -175,7 +175,7 @@ fn opening_converted_xml_as_text_opens_a_read_only_editor() {
     let editor = crate::editor::newest().expect("an editor window");
     assert_eq!(editor.get_heading(), "scene.ymt (XML)");
     assert_eq!(editor.get_text(), MAP);
-    assert_eq!(editor.get_status(), "12 lines · XML converted from PSO");
+    assert_eq!(editor.get_status(), "XML converted from PSO");
 }
 
 #[test]

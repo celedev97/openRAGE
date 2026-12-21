@@ -190,7 +190,9 @@ fn particle_textures_cannot_be_changed() {
     let ui = headless();
     open_listing(&game_path(&s), "common.rpf/textures/test.ytd");
     with_app(|a| {
-        if let Some(Location::Textures { read_only, .. }) = a.listing.as_mut().map(|l| &mut l.location) {
+        let listing = a.listing.as_mut().unwrap();
+        listing.vpath = "common.rpf/textures/test.ypt".into();
+        if let Location::Textures { read_only, .. } = &mut listing.location {
             *read_only = true;
         }
     });
@@ -199,6 +201,9 @@ fn particle_textures_cannot_be_changed() {
         ui.get_status(),
         "Textures inside particle dictionaries (.ypt) can be viewed and extracted, not changed yet."
     );
+    with_app(|a| a.listing.as_mut().unwrap().vpath = "stream/hat.ytd".into());
+    edit_texture(&ui, TextureAction::Remove);
+    assert_eq!(ui.get_status(), "Textures of loose files can be viewed and extracted, not changed yet.");
 }
 
 #[test]
@@ -212,6 +217,35 @@ fn replacing_or_removing_a_texture_needs_a_selected_one() {
     ui.set_status("".into());
     edit_texture(&ui, TextureAction::Remove);
     assert_eq!(ui.get_status(), "Select a texture first.");
+}
+
+#[test]
+fn the_texture_bar_lists_become_import_options() {
+    use openrage_app::textures::ImportSize;
+    use rage_formats::texture::encode::Codec;
+    let options = texture_edit::options_for(0, 0);
+    assert_eq!((options.codec, options.size), (None, None));
+    let options = texture_edit::options_for(6, 1);
+    assert_eq!((options.codec, options.size), (Some(Codec::Bc7), Some(ImportSize::Same)));
+    let options = texture_edit::options_for(3, 4);
+    assert_eq!((options.codec, options.size), (Some(Codec::Bc3), Some(ImportSize::Pixels(512, 512))));
+    let options = texture_edit::options_for(99, 99);
+    assert_eq!((options.codec, options.size), (None, None));
+}
+
+#[test]
+fn a_picture_becomes_an_edit_for_the_open_dictionary() {
+    let s = game_folder();
+    let game = game_path(&s);
+    let picture = game.join("picture.png");
+    let rgba = [200u8, 40, 90, 255].repeat(20 * 12);
+    std::fs::write(&picture, rage_formats::png(20, 12, &rgba).unwrap()).unwrap();
+    let options = texture_edit::options_for(3, 3);
+    let edit =
+        texture_edit::edit_from_file(&game, None, "common.rpf/textures/test.ytd", "alpha", &picture, &options).unwrap();
+    let rage_formats::ytd_write::Edit::Set(t) = edit else { panic!("expected a texture") };
+    assert_eq!((t.name.as_str(), t.width, t.height), ("alpha", 256, 256));
+    assert_eq!(t.format, rage_formats::texture::Format::BC3_UNORM);
 }
 
 #[test]

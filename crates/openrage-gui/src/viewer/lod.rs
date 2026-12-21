@@ -1,5 +1,5 @@
 //! The level of detail of the viewer's model: `L` loads the next one (drawables of all games keep up to four), the
-//! model comes from the game again with its added textures.
+//! model comes from the game again with its texture variant and added textures.
 
 use super::{Content, SharedState, refresh_lists, render, textures};
 use crate::ViewerWindow;
@@ -56,6 +56,9 @@ pub fn next(w: &slint::Weak<ViewerWindow>, state: &SharedState) {
     {
         let mut st = state.borrow_mut();
         if let Content::Model(old) = &st.content {
+            if let Some(worn) = old.loaded.worn() {
+                loaded.wear(old.loaded.variant, worn.clone());
+            }
             for (name, dict) in textures::added(old) {
                 loaded.add_textures(name, dict);
             }

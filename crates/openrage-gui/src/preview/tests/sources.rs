@@ -114,7 +114,7 @@ fn a_disk_file_or_archive_is_read_from_its_folder_and_a_folder_is_not() {
         matches!(at("a.txt", ItemKind::File), Some(PreviewSource::DiskFile(p)) if p == PathBuf::from("dir").join("a.txt"))
     );
     assert!(at("sub", ItemKind::Dir).is_none());
-    assert!(at("a.ytd", ItemKind::Resource).is_none());
+    assert!(matches!(at("a.ytd", ItemKind::Resource), Some(PreviewSource::DiskFile(_))));
     let it = item("a.txt", ItemKind::File);
     assert!(matches!(preview_source(&l, &it, 0, &None, false), Some(PreviewSource::DiskFile(_))));
 }

@@ -79,6 +79,26 @@ pub fn remove(w: &slint::Weak<ViewerWindow>, state: &SharedState, name: &str) {
     finish(w, state, result.map(|()| format!("Removed {name}")));
 }
 
+/// The texture variants to choose from (none for a model that has only one).
+pub fn variants(model: &ModelPreview) -> Vec<slint::SharedString> {
+    let all = &model.loaded.variants;
+    if all.len() > 1 { all.iter().map(|(label, _)| label.into()).collect() } else { Vec::new() }
+}
+
+/// Puts another texture variant on the clothing the viewer shows.
+pub fn choose_variant(w: &slint::Weak<ViewerWindow>, state: &SharedState, index: usize) {
+    let Some(win) = w.upgrade() else { return };
+    let file = state.borrow().model().and_then(|m| m.loaded.variants.get(index).map(|(_, f)| f.clone()));
+    let Some(file) = file else { return };
+    let (game, keys) = crate::with_app(|a| (a.game_dir.clone(), a.keys.clone()));
+    let result = game
+        .context("no game folder")
+        .and_then(|game| openrage_app::models::load_variant(&game, keys, &win.get_path(), &file))
+        .and_then(|dict| change(state, |m| m.wear(index, dict)))
+        .with_context(|| format!("Cannot show {file}"));
+    finish(w, state, result.map(|()| String::new()));
+}
+
 fn added_name(name: &str) -> String {
     format!("{}{name}", openrage_app::models::ADDED_PREFIX)
 }
@@ -128,6 +148,7 @@ fn finish(w: &slint::Weak<ViewerWindow>, state: &SharedState, result: Result<Str
         refresh_lists(&win, m, &st.entries);
         super::texture_list::show(&win, m);
         win.set_added_textures(slint::ModelRc::new(slint::VecModel::from(names(m))));
+        win.set_texture_variant_index(m.loaded.variant as i32);
     }
     drop(st);
     super::render(w, state);

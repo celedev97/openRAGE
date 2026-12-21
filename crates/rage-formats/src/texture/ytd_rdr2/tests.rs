@@ -58,6 +58,11 @@ fn a_new_dictionary_is_laid_out_like_the_games_own() {
     // Pages info: one page each, the rest zero.
     let pages = u64(root + 8);
     assert_eq!((u64(pages), u64(pages + 8)), (0, 0x101));
+    // The game writes the address of each page after the 16 bytes, so the pointer list may not follow
+    // sooner (16 + 8 for each of the two pages). Names and then hashes come after the list.
+    let list = u64(root + 0x30);
+    assert_eq!(list - pages, 32);
+    assert!(u64(root + 0x20) > list);
     let hashes = u64(root + 0x20);
     let mut sorted = [joaat("a"), joaat("bee")];
     sorted.sort_unstable();

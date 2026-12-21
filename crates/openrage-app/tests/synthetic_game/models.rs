@@ -1,6 +1,6 @@
 use openrage_app::models::{self, is_model};
 
-use crate::support::{Game, archive_with_resource};
+use crate::support::{Game, archive_with_resource, ytd_file};
 
 fn error_of(game: &Game, vpath: &str) -> String {
     match models::load(&game.root, None, vpath) {
@@ -62,4 +62,52 @@ fn a_resource_that_is_not_the_drawable_its_name_says_does_not_load() {
 fn only_known_model_extensions_are_models() {
     assert!(is_model("models.rpf/a.YDR"));
     assert!(!is_model("models.rpf/a.ytd"));
+}
+
+#[test]
+fn a_loose_resource_is_read_like_one_in_an_archive() {
+    let game = game();
+    game.put("loose/fake.ydr", &ytd_file());
+    game.put("loose/textures.ytd", &ytd_file());
+    assert_eq!(error_of(&game, "loose/fake.ydr"), "unsupported drawable resource version 13");
+    let e = error_of(&game, "loose/textures.ytd");
+    assert_eq!(e, "textures.ytd is not a model (.ydr, .yft, .ydd, .ypt, .ybn, .ynd, .yvr, .ywr)");
+}
+
+#[test]
+fn a_loose_texture_dictionary_is_read() {
+    let game = game();
+    game.put("loose/textures.ytd", &ytd_file());
+    let dict = openrage_app::textures::loose_dictionary(&game.root.join("loose/textures.ytd")).unwrap();
+    assert_eq!(dict.textures[0].name, "t");
+    assert!(openrage_app::textures::loose_dictionary(&game.root.join("loose/model.ydr")).is_err());
+}
+
+#[test]
+fn a_texture_variant_is_read_from_next_to_the_model() {
+    let game = game();
+    game.put("loose/hat_diff_000_b.ytd", &ytd_file());
+    for model in ["loose/hat_000.ydd", "models.rpf/hat_000.ydd"] {
+        let file = if model.starts_with("loose") { "hat_diff_000_b.ytd" } else { "textures.ytd" };
+        assert_eq!(models::load_variant(&game.root, None, model, file).unwrap().textures[0].name, "t");
+        assert!(models::load_variant(&game.root, None, model, "missing.ytd").is_err());
+    }
+}
+
+#[test]
+fn only_a_regular_file_is_read_as_a_loose_resource() {
+    let game = game();
+    game.put("loose/folder.ytd/a.txt", b"");
+    let folder = game.root.join("loose/folder.ytd");
+    assert!(!openrage_app::textures::is_loose_resource(&folder));
+    let e = openrage_app::textures::loose_dictionary(&folder).unwrap_err().to_string();
+    assert!(e.ends_with("folder.ytd is not a file"), "{e}");
+    // A device that never ends.
+    #[cfg(unix)]
+    {
+        let zero = game.root.join("loose/zero.ytd");
+        std::os::unix::fs::symlink("/dev/zero", &zero).unwrap();
+        assert!(!openrage_app::textures::is_loose_resource(&zero));
+        assert!(openrage_app::textures::loose_dictionary(&zero).is_err());
+    }
 }

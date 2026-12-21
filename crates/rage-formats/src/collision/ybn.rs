@@ -74,8 +74,29 @@ pub(crate) fn quantized_vertices(
         .collect())
 }
 
+/// The type of a bound as GTA V numbers it: Red Dead Redemption 2 has a tapered
+/// capsule at 2 and shifts the following types (geometry with BVH 5, composite 6,
+/// triangle 7, disc 8, cylinder 9). Types without a shape stay unknown (`u8::MAX`).
+fn kind_of(raw: u8, rdr2: bool) -> u8 {
+    if !rdr2 {
+        return raw;
+    }
+    match raw {
+        0 | 1 | 3 | 4 => raw,
+        // A tapered capsule is shown as a plain one.
+        2 => kind::CAPSULE,
+        5 => kind::BVH,
+        6 => kind::COMPOSITE,
+        8 => kind::DISC,
+        9 => kind::CYLINDER,
+        _ => u8::MAX,
+    }
+}
+
 /// The state of walking a tree of bounds: the file and what is built from it.
 struct Walk<'a> {
+    /// A Red Dead Redemption 2 file: other type numbers, another composite.
+    rdr2: bool,
     res: &'a Resource,
     b: &'a mut Builder,
     stats: &'a mut Stats,
@@ -101,7 +122,7 @@ impl Walk<'_> {
             return Err(ResourceError::Format("bounds nested too deeply".into()));
         }
         self.stats.bounds += 1;
-        let kind = self.res.u8(at + 0x10)?;
+        let kind = kind_of(self.res.u8(at + 0x10)?, self.rdr2);
         let material = self.res.u8(at + 0x4C)?;
         match kind {
             kind::COMPOSITE => self.composite(at, m, depth),
@@ -118,7 +139,8 @@ impl Walk<'_> {
         let res = self.res;
         let children = res.u64(at + 0x70)?;
         let transforms = res.u64(at + 0x78)?;
-        let count = res.u16(at + 0xA0)? as u64;
+        // RDR2 keeps a second matrix list (`0x80`), two flag lists and the capacity (`0x98`) before the count.
+        let count = res.u16(at + if self.rdr2 { 0x9A } else { 0xA0 })? as u64;
         for i in 0..count.min(4096) {
             let child = res.u64(children + i * 8)?;
             if child == 0 {
@@ -259,10 +281,13 @@ impl Walk<'_> {
         let shape = Shape { verts: &verts, m };
         for (i, p) in data.as_chunks::<16>().0.iter().enumerate() {
             let material = types.get(*index_bytes.get(i).unwrap_or(&0) as usize).copied().unwrap_or(0);
-            match p[0] & 7 {
+            // RDR2 keeps the polygon type in the top byte of the first word, and the first vertex of
+            // spheres, capsules and cylinders in its low word.
+            let (poly_kind, first) = if self.rdr2 { (p[3] & 7, 0) } else { (p[0] & 7, 2) };
+            match poly_kind {
                 0 => self.triangle_polygon(&shape, p, material),
-                1 => self.sphere_polygon(&shape, p, material),
-                kind @ (2 | 4) => self.capsule_polygon(&shape, p, material, kind == 2),
+                1 => self.sphere_polygon(&shape, p, material, first),
+                kind @ (2 | 4) => self.capsule_polygon(&shape, p, material, (kind == 2, first)),
                 3 => self.box_polygon(&shape, p, material),
                 _ => {}
             }
@@ -277,15 +302,15 @@ impl Walk<'_> {
         }
     }
 
-    fn sphere_polygon(&mut self, shape: &Shape, p: &[u8; 16], material: u8) {
-        if let Some(c) = shape.vert_at(p, 2) {
+    fn sphere_polygon(&mut self, shape: &Shape, p: &[u8; 16], material: u8, first: usize) {
+        if let Some(c) = shape.vert_at(p, first) {
             self.b.round(material, shape.m, c, c, f32_in(p, 4), true);
         }
     }
 
     /// A capsule, or a cylinder (not `capsule`).
-    fn capsule_polygon(&mut self, shape: &Shape, p: &[u8; 16], material: u8, capsule: bool) {
-        if let (Some(a), Some(c)) = (shape.vert_at(p, 2), shape.vert_at(p, 8)) {
+    fn capsule_polygon(&mut self, shape: &Shape, p: &[u8; 16], material: u8, (capsule, first): (bool, usize)) {
+        if let (Some(a), Some(c)) = (shape.vert_at(p, first), shape.vert_at(p, 8)) {
             self.b.round(material, shape.m, a, c, f32_in(p, 4), capsule);
         }
     }
@@ -313,7 +338,15 @@ pub fn parse(res: &Resource) -> Result<(Drawable, Stats), ResourceError> {
 pub fn parse_at(res: &Resource, at: u64) -> Result<(Drawable, Stats), ResourceError> {
     let mut b = Builder::default();
     let mut stats = Stats::default();
-    Walk { res, b: &mut b, stats: &mut stats }.bound(at, &math::IDENTITY, 0)?;
+    Walk { rdr2: false, res, b: &mut b, stats: &mut stats }.bound(at, &math::IDENTITY, 0)?;
+    Ok(finish(b, stats))
+}
+
+/// Reads a Red Dead Redemption 2 collision file (`.ybn`) and turns it into a drawable.
+pub fn parse_rdr2(res: &Resource) -> Result<(Drawable, Stats), ResourceError> {
+    let mut b = Builder::default();
+    let mut stats = Stats::default();
+    Walk { rdr2: true, res, b: &mut b, stats: &mut stats }.bound(Resource::ROOT, &math::IDENTITY, 0)?;
     Ok(finish(b, stats))
 }
 
@@ -381,6 +414,8 @@ pub fn material_names(materials_dat: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(test)]
+mod rdr2_tests;
 #[cfg(test)]
 mod tests;
 
