@@ -702,8 +702,8 @@ fn set_page_counts(system: &mut [u8], graphics_len: usize) {
 /// Redemption 2 `.ydr`, read with [`Resource`]). Every mesh uses one of the
 /// template's shaders ([`usable_shaders_rdr2`]) and takes its vertex layout;
 /// the result has one detail level. Slots the template's vertices have and the
-/// mesh has no data for repeat the template's first vertex (a skinned
-/// template binds every vertex the way its first one is).
+/// mesh has no data for repeat the template's first vertex (for the blend
+/// weights and indices of a skinned template see the module documentation).
 pub fn replace_meshes_rdr2(template: &Resource, meshes: &[NewMesh]) -> Result<Resource, ResourceError> {
     replace_lods_rdr2(template, &[meshes])
 }
