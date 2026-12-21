@@ -420,7 +420,8 @@ pub(crate) enum Command {
     /// running game yet.
     ///
     /// Red Dead Redemption 2: drawables (.ydr) only, written with --out. The OBJ's meshes replace
-    /// the original's, OBJ materials go to its shaders in order (--shader: all on one). The
+    /// the original's, OBJ materials go to its shaders in order (--shader: all on one), and --lod
+    /// adds up to three further detail levels. The
     /// drawable keeps its own textures; those of the OBJ are not used. The new vertices of a
     /// skinned drawable take the bones and weights of the original's nearest vertex.
     ReplaceModel {
