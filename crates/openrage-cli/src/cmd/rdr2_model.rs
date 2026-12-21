@@ -70,10 +70,17 @@ fn check_options(vpath: &str, o: &ReplaceOptions) -> Result<()> {
     if o.donor.is_some() {
         bail!("--donor applies only to a collision file (.ybn)");
     }
-    if o.mods {
-        bail!(
-            "--mods is not available for Red Dead Redemption 2 yet: write the file with --out and put it in lml/replace"
-        );
+    if o.out.is_none() && !o.mods {
+        bail!("--out or --mods is needed");
+    }
+    Ok(())
+}
+
+/// `--mods` replaces files of the game's archives. Such a file may already be a
+/// loose one in `lml/replace`, from an earlier run: it is then the template.
+fn check_destination(game_dir: &Path, vpath: &str, o: &ReplaceOptions) -> Result<()> {
+    if o.mods && openrage_app::mods::install::split(game_dir, vpath).is_none() {
+        bail!("--mods needs a file inside the game's archives; use --out for a loose file");
     }
     Ok(())
 }
@@ -137,7 +144,7 @@ fn read_levels(obj: &Path, usable: &[u16], o: &ReplaceOptions) -> Result<Vec<Vec
         .collect()
 }
 
-/// Says that the new vertices of a skinned template are bound like its first vertex.
+/// Says that the new vertices of a skinned template take the bones of the nearest vertex.
 fn warn_if_skinned(template: &rage_resource::Resource) -> Result<()> {
     if rage_formats::ydr_write::is_skinned_rdr2(template)? {
         eprintln!(
@@ -148,23 +155,111 @@ fn warn_if_skinned(template: &rage_resource::Resource) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn replace_rdr2_drawable(node: Node, vpath: &str, obj: &Path, o: &ReplaceOptions) -> Result<()> {
+/// Writes the new file to `--out` and installs it with `--mods`.
+fn save(
+    game_dir: &Path,
+    vpath: &str,
+    obj: &Path,
+    o: &ReplaceOptions,
+    bytes: Vec<u8>,
+    keys: Option<Arc<GtaVKeys>>,
+) -> Result<()> {
+    if let Some(out) = o.out {
+        fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
+        outln!("Saved {} ({})", out.display(), human(bytes.len() as u64));
+    }
+    if o.mods {
+        let name = obj.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let description = format!("Replaced the meshes of {vpath} with {name}");
+        super::edit::cmd_edit(game_dir, vpath, Op::Set(bytes), &description, keys)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_rdr2_drawable(
+    game_dir: &Path,
+    node: Node,
+    vpath: &str,
+    obj: &Path,
+    o: &ReplaceOptions,
+    keys: Option<Arc<GtaVKeys>>,
+) -> Result<()> {
     check_options(vpath, o)?;
-    let Some(out) = o.out else { bail!("--out is needed") };
+    check_destination(game_dir, vpath, o)?;
     let (file, template) = read_template(node, vpath)?;
     let usable = rage_formats::ydr_write::usable_shaders_rdr2(&template)?;
     warn_if_skinned(&template)?;
     let levels = read_levels(obj, &usable, o)?;
     let levels: Vec<&[_]> = levels.iter().map(Vec::as_slice).collect();
     let bytes = build_file(&file, &rage_formats::ydr_write::replace_lods_rdr2(&template, &levels)?)?;
-    fs::write(out, &bytes).with_context(|| format!("writing {}", out.display()))?;
-    outln!("Saved {} ({})", out.display(), human(bytes.len() as u64));
-    Ok(())
+    save(game_dir, vpath, obj, o, bytes, keys)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An RPF8 archive (RDR2) with a plain entry table and one resource (a [`resource`] file).
+    fn archive(name: &str, bytes: &[u8]) -> Vec<u8> {
+        let mut out = 0x5250_4638u32.to_le_bytes().to_vec();
+        out.extend(1u32.to_le_bytes());
+        out.extend((name.len() as u32 + 1).to_le_bytes());
+        out.extend(rage_rpf::rpf8::PLAINTEXT.to_le_bytes());
+        out.extend([b'y', 0]);
+        out.extend([0u8; 256]);
+        let (hash, ext) = rage_rpf::rpf8::path_hash(name, 'y');
+        let on_disk = (bytes.len() as u64).next_multiple_of(16);
+        let first = u64::from(hash) | 0xFF << 40 | u64::from(ext) << 48 | 1 << 56;
+        let second = on_disk >> 4 | (0x200u64 >> 4) << 28;
+        // The last word of a resource holds its page flags: one system page of 16 bytes.
+        for word in [first, second, 16] {
+            out.extend(word.to_le_bytes());
+        }
+        out.resize(0x200, 0);
+        out.extend(bytes);
+        out.resize(0x200 + on_disk as usize, 0);
+        out.extend(name.bytes().chain([0]));
+        out
+    }
+
+    /// A resource file of one 16-byte system page filled with `fill`.
+    fn resource(fill: u8) -> Vec<u8> {
+        let mut out = b"RSC8".to_vec();
+        out.extend(162u32.to_le_bytes());
+        out.extend(16u64.to_le_bytes());
+        out.extend([fill; 16]);
+        out
+    }
+
+    #[test]
+    fn mods_replaces_its_own_file_again() {
+        let game = std::env::temp_dir().join(format!("openrage-rdr2-model-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&game);
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("RDR2.exe"), b"").unwrap();
+        fs::write(game.join("levels.rpf"), archive("x.ydr", &resource(0))).unwrap();
+        let vpath = "levels.rpf/x.ydr";
+        let o = ReplaceOptions {
+            out: None,
+            mods: true,
+            donor: None,
+            shader: None,
+            lods: &[],
+            textures: false,
+            drawable: None,
+            collision: None,
+        };
+        for fill in [1, 2] {
+            check_destination(&game, vpath, &o).unwrap();
+            save(&game, vpath, Path::new("new.obj"), &o, resource(fill), None).unwrap();
+            let node = rage_mods::resolve(&game, vpath, None).unwrap().0;
+            assert!(matches!(node, Node::PlainFile(_)), "a loose file of lml/replace");
+            let (file, template) = read_template(node, vpath).unwrap();
+            assert_eq!((file, template.system), (resource(fill), vec![fill; 16]));
+        }
+        assert!(check_destination(&game, "loose.ydr", &o).is_err());
+        fs::remove_dir_all(&game).unwrap();
+    }
 
     #[test]
     fn a_material_keeps_its_shader_in_every_level() {

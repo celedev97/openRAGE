@@ -309,7 +309,7 @@ pub(crate) fn cmd_replace_model(
         return super::rdr2_collision::replace_rdr2_collision(game_dir, node, (vpath, obj), &o, keys);
     }
     if matches!(node, Node::Rpf8File(..) | Node::PlainFile(_)) {
-        return super::rdr2_model::replace_rdr2_drawable(node, vpath, obj, &o);
+        return super::rdr2_model::replace_rdr2_drawable(game_dir, node, vpath, obj, &o, keys);
     }
     let (rpf, id) = match node {
         Node::ArchiveFile(rpf, id) => (rpf, id),
