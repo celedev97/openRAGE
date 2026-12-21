@@ -419,7 +419,8 @@ pub(crate) enum Command {
     /// like those of the original (`chassis`, `door_dside_f`) replace them. Not tried in the
     /// running game yet.
     ///
-    /// Red Dead Redemption 2: drawables (.ydr) only, written with --out. The OBJ's meshes replace
+    /// Red Dead Redemption 2: drawables (.ydr) only, written with --out or put into lml/replace
+    /// with --mods. The OBJ's meshes replace
     /// the original's, OBJ materials go to its shaders in order (--shader: all on one), and --lod
     /// adds up to three further detail levels. The
     /// drawable keeps its own textures; those of the OBJ are not used. The new vertices of a
