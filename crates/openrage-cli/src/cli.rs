@@ -429,7 +429,8 @@ pub(crate) enum Command {
     /// door), all take those of the first part. Instead of an OBJ, a `.ydr.xml` file (the
     /// `RDR2Drawable` XML of Blender's Sollumz add-on) builds a new drawable of its own: its
     /// shaders with their textures, samplers and values, up to four detail levels, the
-    /// vertex layouts. The path only names the file; nothing of the original is used.
+    /// vertex layouts. A `.ydd.xml` file builds a `.ydd` the same way, also with skinned models
+    /// (ped parts, clothing). The path only names the file; nothing of the original is used.
     ReplaceModel {
         /// The model in the game, e.g. `x64i.rpf/levels/gta5/props/…/prop_x.ydr` or
         /// `x64e.rpf/levels/gta5/vehicles.rpf/adder.yft`.

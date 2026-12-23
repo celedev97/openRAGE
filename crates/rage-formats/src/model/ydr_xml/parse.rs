@@ -18,11 +18,11 @@ pub fn vertex_layout_values(e: VertexElement) -> usize {
     }
 }
 
-fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
+pub(super) fn child<'a, 'b>(node: Node<'a, 'b>, name: &str) -> Option<Node<'a, 'b>> {
     node.children().find(|c| c.is_element() && c.has_tag_name(name))
 }
 
-fn children<'a, 'b>(node: Node<'a, 'b>, name: &'a str) -> impl Iterator<Item = Node<'a, 'b>> {
+pub(super) fn children<'a, 'b>(node: Node<'a, 'b>, name: &'a str) -> impl Iterator<Item = Node<'a, 'b>> {
     node.children().filter(move |c| c.is_element() && c.has_tag_name(name))
 }
 
@@ -131,7 +131,13 @@ fn parse_geometry(item: Node) -> Result<Geometry> {
 
 fn parse_model(item: Node) -> Result<Model> {
     let geometries = child(item, "Geometries").map(|g| children(g, "Item").map(parse_geometry).collect());
-    Ok(Model { bounds: parse_bounds(item), geometries: geometries.transpose()?.unwrap_or_default() })
+    let skinned =
+        child(item, "HasSkin").and_then(|n| n.attribute("value")).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let bones: Vec<u16> = if skinned { parse_numbers(child(item, "BoneMapping"), "BoneMapping")? } else { Vec::new() };
+    if skinned && bones.is_empty() {
+        return Err("a skinned model has no BoneMapping".into());
+    }
+    Ok(Model { bounds: parse_bounds(item), geometries: geometries.transpose()?.unwrap_or_default(), bones })
 }
 
 const LEVELS: [(&str, &str, &str); 4] = [
@@ -178,8 +184,9 @@ pub(crate) fn parse_drawable(root: Node) -> Result<Drawable> {
     Ok(drawable)
 }
 
-const KNOWN: [&str; 18] = [
+const KNOWN: [&str; 19] = [
     "Name",
+    "Hash",
     "BoundingSphereCenter",
     "BoundingSphereRadius",
     "BoundingBoxMin",

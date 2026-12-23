@@ -32,16 +32,21 @@
 //! `P` position, `N` normal, `X` tangent, `C` colour, `T` texture coordinates
 //! (and the blend weights `W` and indices `I` of skinned geometry); the digit of
 //! `Formats` at the same place says how many values the letter has.
+//!
+//! A skinned model has `<HasSkin value="True" />` and `<BoneMapping>`, the tags
+//! of the bones it moves with; the `I` values of its vertices are places in that
+//! list. No skeleton is written: a ped part uses the ped's.
 
 mod build;
+mod dictionary;
 mod parse;
 mod vertex;
 
+#[cfg(test)]
+use build::{Out, write_drawable};
+
 pub use build::build_ydr_rdr2;
-#[allow(unused_imports)]
-pub(crate) use build::{Out, write_drawable};
-#[allow(unused_imports)]
-pub(crate) use parse::parse_drawable;
+pub use dictionary::{Entry, build_ydd_rdr2, parse_ydd_xml};
 pub use parse::{parse_ydr_xml, vertex_layout_values};
 
 /// A parameter of a shader, as the XML lists them.
@@ -116,6 +121,8 @@ impl Geometry {
 pub struct Model {
     pub bounds: Option<([f32; 3], [f32; 3])>,
     pub geometries: Vec<Geometry>,
+    /// The bone tags of a skinned model (`BoneMapping`), empty for a model that is not.
+    pub bones: Vec<u16>,
 }
 
 /// The drawable the XML describes.

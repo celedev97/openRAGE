@@ -39,11 +39,11 @@ const NO_LOD_DISTANCE: f32 = 10000.0;
 const COPIES: usize = 4;
 const MAX_VERTICES: usize = 0xFFFF;
 
-fn bad(msg: impl Into<String>) -> ResourceError {
+pub(super) fn bad(msg: impl Into<String>) -> ResourceError {
     ResourceError::Format(msg.into())
 }
 
-fn put_u16(d: &mut [u8], at: usize, v: u16) {
+pub(super) fn put_u16(d: &mut [u8], at: usize, v: u16) {
     d[at..at + 2].copy_from_slice(&v.to_le_bytes());
 }
 
@@ -51,7 +51,7 @@ fn put_u32(d: &mut [u8], at: usize, v: u32) {
     d[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn put_u64(d: &mut [u8], at: usize, v: u64) {
+pub(super) fn put_u64(d: &mut [u8], at: usize, v: u64) {
     d[at..at + 8].copy_from_slice(&v.to_le_bytes());
 }
 
@@ -60,24 +60,30 @@ fn put_f32(d: &mut [u8], at: usize, v: f32) {
 }
 
 /// Appends blocks to the system segment.
-pub(crate) struct Out {
+pub(super) struct Out {
     system: Vec<u8>,
     strings: HashMap<String, u64>,
 }
 
 impl Out {
-    pub(crate) fn new() -> Self {
+    pub(super) fn new() -> Self {
         Out { system: Vec::new(), strings: HashMap::new() }
     }
 
     /// The finished resource: the system segment filled up to one page.
-    pub(crate) fn finish(mut self) -> Resource {
+    pub(super) fn finish(mut self) -> Resource {
         let len = one_page(self.system.len());
         self.system.resize(len, 0);
         Resource { version: VERSION_YDR_RDR2, system: self.system, graphics: Vec::new() }
     }
 
-    fn add(&mut self, data: &[u8]) -> u64 {
+    /// Overwrites the bytes at address `at`, which [`Out::add`] gave.
+    pub(super) fn patch(&mut self, at: u64, data: &[u8]) {
+        let start = (at - SYS) as usize;
+        self.system[start..start + data.len()].copy_from_slice(data);
+    }
+
+    pub(super) fn add(&mut self, data: &[u8]) -> u64 {
         while !self.system.len().is_multiple_of(16) {
             self.system.push(0);
         }
@@ -105,7 +111,7 @@ impl Out {
 
 /// The hash of a parameter's name: names the game's tools have no word for are
 /// written `<text>_0x<hash>`.
-fn name_hash(name: &str) -> u32 {
+pub(super) fn name_hash(name: &str) -> u32 {
     name.rsplit_once("_0x")
         .filter(|(_, hex)| hex.len() == 8)
         .and_then(|(_, hex)| u32::from_str_radix(hex, 16).ok())
@@ -298,7 +304,43 @@ fn declaration(out: &mut Out, streams: &[Stream], vertices: usize) -> u64 {
 
 type BoxCorners = ([f32; 3], [f32; 3]);
 
-fn write_geometry(out: &mut Out, g: &Geometry) -> Result<(u64, BoxCorners), ResourceError> {
+/// A skinned model's vertices have weights and indices, and the indices with a
+/// weight are places in its bone list; a model that is not skinned has neither.
+fn check_skin(g: &Geometry, bones: usize) -> Result<(), ResourceError> {
+    let has = |letter| g.layout.iter().any(|e| e.letter == letter);
+    if bones == 0 {
+        return if has('W') || has('I') {
+            Err(bad("a model without HasSkin has blend weights or indices"))
+        } else {
+            Ok(())
+        };
+    }
+    if !has('W') || !has('I') {
+        return Err(bad("a skinned model has vertices without blend weights (W) or indices (I)"));
+    }
+    // The values of the first W and I, then of the second ones, at their places in a vertex.
+    let places = |letter| {
+        let mut at = 0;
+        let mut found = Vec::new();
+        for e in &g.layout {
+            if e.letter == letter {
+                found.push(at);
+            }
+            at += super::vertex_layout_values(*e);
+        }
+        found
+    };
+    for (w, i) in places('W').into_iter().zip(places('I')) {
+        for vertex in g.values.chunks_exact(g.stride()) {
+            if (0..4).any(|k| vertex[w + k] > 0.0 && vertex[i + k] as usize >= bones) {
+                return Err(bad(format!("a vertex moves with a bone past the {bones} of BoneMapping")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_geometry(out: &mut Out, g: &Geometry, bones: usize) -> Result<(u64, BoxCorners), ResourceError> {
     let (count, stride) = (g.vertex_count(), g.stride());
     if count == 0 || g.indices.is_empty() || !g.indices.len().is_multiple_of(3) {
         return Err(bad("a geometry has no triangles"));
@@ -309,6 +351,7 @@ fn write_geometry(out: &mut Out, g: &Geometry) -> Result<(u64, BoxCorners), Reso
         )));
     }
     let streams = streams(g).map_err(bad)?;
+    check_skin(g, bones)?;
     let data: Vec<u8> = streams.iter().flat_map(|s| s.data.iter().copied()).collect();
     let vertex_data = out.add(&data);
     let index_data: Vec<u8> = g.indices.iter().flat_map(|&i| (i as u16).to_le_bytes()).collect();
@@ -335,6 +378,7 @@ fn write_geometry(out: &mut Out, g: &Geometry) -> Result<(u64, BoxCorners), Reso
     let mut geometry = vec![0u8; 0x40];
     put_u64(&mut geometry, 0x08, out.add(&vb));
     put_u64(&mut geometry, 0x10, out.add(&ib));
+    put_u32(&mut geometry, 0x2C, bones as u32);
     debug_assert!(stride > 0);
     Ok((out.add(&geometry), geometry_bounds(g, &streams)))
 }
@@ -391,7 +435,7 @@ fn write_model(out: &mut Out, model: &Model, shaders: usize) -> Result<u64, Reso
         if usize::from(g.shader) >= shaders {
             return Err(bad(format!("a geometry uses shader {}, the drawable has {shaders}", g.shader)));
         }
-        let (geometry, bounds) = write_geometry(out, g)?;
+        let (geometry, bounds) = write_geometry(out, g, model.bones.len())?;
         put_u64(&mut pointers, i * 8, geometry);
         put_u16(&mut mapping, i * 2, g.shader);
         put_box(&mut boxes, 32 * (i + usize::from(n > 1)), bounds);
@@ -410,6 +454,15 @@ fn write_model(out: &mut Out, model: &Model, shaders: usize) -> Result<u64, Reso
     put_u64(&mut data, 0x20, out.add(&mapping));
     data[0x34] = 0xFF;
     put_u16(&mut data, 0x36, n as u16);
+    if !model.bones.is_empty() {
+        // The binding: how many bones, and that the model is skinned.
+        let count = u8::try_from(model.bones.len()).map_err(|_| bad("a model moves with more than 255 bones"))?;
+        let mut tags = vec![0u8; (2 * model.bones.len()).next_multiple_of(16)];
+        model.bones.iter().enumerate().for_each(|(i, &t)| put_u16(&mut tags, i * 2, t));
+        put_u64(&mut data, 0x28, out.add(&tags));
+        put_u32(&mut data, 0x30, u32::from(count) | 0x100);
+        data[0x35] = 1;
+    }
     Ok(out.add(&data))
 }
 
@@ -461,7 +514,7 @@ pub fn build_ydr_rdr2(drawable: &Drawable) -> Result<Resource, ResourceError> {
 /// Appends a drawable (its root, shaders and models) to `out` and returns the
 /// address of its root. The first drawable of an empty `out` is the root of a
 /// `.ydr`; a dictionary or a fragment writes several.
-pub(crate) fn write_drawable(out: &mut Out, drawable: &Drawable) -> Result<u64, ResourceError> {
+pub(super) fn write_drawable(out: &mut Out, drawable: &Drawable) -> Result<u64, ResourceError> {
     if drawable.lods.iter().all(Vec::is_empty) {
         return Err(bad("the drawable has no model in any detail level"));
     }
@@ -480,7 +533,6 @@ pub(crate) fn write_drawable(out: &mut Out, drawable: &Drawable) -> Result<u64, 
     let mut root = vec![0u8; ROOT_SIZE];
     let name = out.string(&drawable.name);
     write_root(&mut root, drawable, &lists, (group, pages, name));
-    let start = (at - SYS) as usize;
-    out.system[start..start + ROOT_SIZE].copy_from_slice(&root);
+    out.patch(at, &root);
     Ok(at)
 }
